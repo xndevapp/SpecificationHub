@@ -126,7 +126,7 @@ export function AdminSites() {
                 <span>Repository (owner/name)</span>
                 <input
                   className="field"
-                  placeholder="o-codify/SpecificationHub"
+                  placeholder="xndevapp/SpecificationHub"
                   value={form.repo}
                   onChange={(e) => upd({ repo: e.target.value })}
                 />

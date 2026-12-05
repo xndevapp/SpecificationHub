@@ -125,7 +125,7 @@ npm start          # serves built web + api on :8080
 ## Docs live in a separate repository
 
 This repo holds **only the app** (backend + frontend). The Markdown docs live in
-their **own repository** (e.g. `o-codify/HumanLocomotionSpecificationDocs`, with
+their **own repository** (e.g. `xndevapp/HumanLocomotionSpecificationDocs`, with
 the files under `docs/`). The app reads/edits them via GitHub-backed mode below;
 `docs/` is git-ignored here (keep a local clone in `./docs` for local dev — it is
 the default `DOCS_SEED`).
@@ -148,7 +148,7 @@ in-app. If you set **both** `GITHUB_TOKEN` and `GITHUB_REPO`, GitHub becomes the
 source of truth and the flow becomes a real PR workflow:
 
 ```bash
-GITHUB_REPO=o-codify/HumanLocomotionSpecificationDocs \
+GITHUB_REPO=xndevapp/HumanLocomotionSpecificationDocs \
 GITHUB_TOKEN=github_pat_xxx \
 docker compose up --build
 ```

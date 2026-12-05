@@ -18,7 +18,7 @@ services:
       # Site brand / title shown in the UI. Each prod can set its own.
       - BRAND_NAME=${BRAND_NAME:-Specification Hub}
       # Docs live in a SEPARATE repository. Point GITHUB_REPO at it (e.g.
-      # o-codify/HumanLocomotionSpecificationDocs) with a PAT (Contents + Pull
+      # xndevapp/HumanLocomotionSpecificationDocs) with a PAT (Contents + Pull
       # requests write). GitHub becomes the source of truth: the app clones it,
       # serves/edits docs, pushes commits and opens PRs there.
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
