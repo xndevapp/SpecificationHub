@@ -1,8 +1,6 @@
-import { randomUUID } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
   DOC_STATUSES,
@@ -1046,10 +1044,20 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
   return server;
 }
 
-/** Mount the MCP server (Streamable HTTP) at /mcp on the given Express app. */
+/**
+ * Mount the MCP server (Streamable HTTP) at /mcp on the given Express app.
+ *
+ * Stateless: every POST gets a fresh server + transport and no Mcp-Session-Id is
+ * issued. The tools keep nothing between requests (all state is in git and the
+ * database), and the principal is resolved from the bearer token on every call,
+ * so a session would only be a process-memory handle — one that every restart
+ * or redeploy threw away, after which clients holding the old id got "No valid
+ * session" forever (mcp-remote does not re-initialize on its own). Without
+ * sessions a restart is invisible to clients: a stale Mcp-Session-Id header is
+ * simply ignored and the request is served.
+ */
 export function registerMcp(app: Express): void {
   if (!config.mcpEnabled) return;
-  const transports: Record<string, StreamableHTTPServerTransport> = {};
 
   app.post("/mcp", async (req: Request, res: Response) => {
     try {
@@ -1078,28 +1086,14 @@ export function registerMcp(app: Express): void {
         });
         return;
       }
-      const sid = req.headers["mcp-session-id"] as string | undefined;
-      let transport = sid ? transports[sid] : undefined;
-      if (!transport) {
-        if (sid || !isInitializeRequest(req.body)) {
-          res.status(400).json({
-            jsonrpc: "2.0",
-            error: { code: -32000, message: "No valid session; send an initialize request first." },
-            id: null,
-          });
-          return;
-        }
-        transport = new StreamableHTTPServerTransport({
-          sessionIdGenerator: () => randomUUID(),
-          onsessioninitialized: (id) => {
-            transports[id] = transport!;
-          },
-        });
-        transport.onclose = () => {
-          if (transport!.sessionId) delete transports[transport!.sessionId];
-        };
-        await buildServer(principal, site).connect(transport);
-      }
+      // sessionIdGenerator: undefined → stateless; a transport serves exactly one request.
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      const server = buildServer(principal, site);
+      res.on("close", () => {
+        void transport.close();
+        void server.close();
+      });
+      await server.connect(transport);
       await transport.handleRequest(req, res, req.body);
     } catch (e) {
       if (!res.headersSent) {
@@ -1112,19 +1106,20 @@ export function registerMcp(app: Express): void {
     }
   });
 
-  const sessionRequest = async (req: Request, res: Response) => {
+  // No sessions → no standalone SSE stream to GET and nothing to DELETE. 405 is
+  // the spec's answer for both; MCP clients treat it as "not supported" and go on.
+  const methodNotAllowed = async (req: Request, res: Response) => {
     if (!(await resolvePrincipal(req))) {
       unauthorized(req, res);
       return;
     }
-    const sid = req.headers["mcp-session-id"] as string | undefined;
-    const transport = sid ? transports[sid] : undefined;
-    if (!transport) {
-      res.status(400).send("Invalid or missing session ID");
-      return;
-    }
-    await transport.handleRequest(req, res);
+    res.setHeader("Allow", "POST");
+    res.status(405).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Method not allowed." },
+      id: null,
+    });
   };
-  app.get("/mcp", sessionRequest);
-  app.delete("/mcp", sessionRequest);
+  app.get("/mcp", methodNotAllowed);
+  app.delete("/mcp", methodNotAllowed);
 }
