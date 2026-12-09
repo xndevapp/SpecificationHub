@@ -199,7 +199,7 @@ export function createRouter(): Router {
     }),
   );
 
-  const readSiteInput = (req: Request): store.SiteInput => {
+  const readSiteInput = async (req: Request): Promise<store.SiteInput> => {
     // A binding is a base URL without the scheme: a bare host
     // (`docs.example.com`) or a host plus ONE path segment
     // (`docs.example.com/hls`), so several sites can share one host.
@@ -207,9 +207,15 @@ export function createRouter(): Router {
     if (!domain || !/^[a-z0-9.-]+(\/[a-z0-9._-]+)?$/.test(domain)) {
       throw new HttpError(400, "Valid `domain` is required (e.g. docs.example.com or docs.example.com/space)");
     }
-    const prefix = domain.split("/")[1];
-    if (prefix && RESERVED_PREFIXES.has(prefix)) {
-      throw new HttpError(400, `\`${prefix}\` is reserved by the app — pick another path segment`);
+    const [host, prefix] = domain.split("/");
+    // A reserved segment (`docs`, `api`…) is the app's own route on a host that
+    // has a host-bound site; on a host without one (only the prefix is proxied
+    // here, e.g. game.example.com/docs) it is free to be a site prefix.
+    if (prefix && RESERVED_PREFIXES.has(prefix) && (await store.getSiteByDomain(host))) {
+      throw new HttpError(
+        400,
+        `\`${prefix}\` is reserved by the app while ${host} has its own binding — pick another path segment`,
+      );
     }
     const repo = String(req.body?.repo ?? "").trim();
     if (repo && !/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new HttpError(400, "`repo` must be owner/name");
@@ -222,7 +228,7 @@ export function createRouter(): Router {
     "/sites",
     requireRole("admin"),
     h(async (req, res) => {
-      const input = readSiteInput(req);
+      const input = await readSiteInput(req);
       if (await store.getSiteByDomain(input.domain)) {
         throw new HttpError(409, `A binding for ${input.domain} already exists`);
       }
@@ -239,7 +245,7 @@ export function createRouter(): Router {
       const id = req.params.id;
       const existing = await store.getSiteById(id);
       if (!existing) throw new HttpError(404, "Site not found");
-      const input = readSiteInput(req);
+      const input = await readSiteInput(req);
       const clash = await store.getSiteByDomain(input.domain);
       if (clash && clash.id !== id) throw new HttpError(409, `A binding for ${input.domain} already exists`);
       const updated = await store.updateSite(id, input);

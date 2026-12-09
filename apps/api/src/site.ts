@@ -75,7 +75,11 @@ export async function resolveSiteForRequest(
   urlPath: string,
 ): Promise<{ site: SiteContext | null; basePath: string; key: string; rewrite?: string }> {
   const seg = firstSegment(urlPath);
-  if (seg && !RESERVED_PREFIXES.has(seg)) {
+  // A reserved segment (e.g. "docs") can still be a site prefix when the host has
+  // no host-bound site of its own — e.g. game.example.com/docs, where a reverse
+  // proxy sends only /docs to this app and the rest of the host elsewhere. With
+  // a host-bound site present the segment stays the app's own route.
+  if (seg && (!RESERVED_PREFIXES.has(seg) || !(await resolveSite(host)))) {
     const key = `${host}/${seg}`;
     const site = await resolveSite(key);
     if (site) return { site, basePath: `/${seg}`, key };

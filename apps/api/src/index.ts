@@ -126,7 +126,14 @@ function createApp(): express.Express {
       const brand = meta?.brand || config.brandName;
       const titleEsc = brand.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       const blob = JSON.stringify(meta ?? {}).replace(/</g, "\\u003c");
+      // The build uses a relative base ("./assets/…", "./favicon.svg") so the
+      // same bundle works at the host root and under a site prefix. Anchor those
+      // URLs to the site's base here: a deep SPA URL would otherwise resolve them
+      // against its own path, and under a proxied prefix (game.example.com/docs)
+      // the host root isn't this app at all.
+      const assetBase = `${meta?.basePath ?? req.siteBase ?? ""}/`;
       const html = template
+        .replace(/(\s(?:src|href)=")\.\//g, `$1${assetBase}`)
         .replace(/<title>[\s\S]*?<\/title>/, `<title>${titleEsc}</title>`)
         .replace("</head>", `    <script>window.__SITE_META__=${blob}</script>\n  </head>`);
       // Per-domain, always-fresh HTML: never serve a stale document that could
