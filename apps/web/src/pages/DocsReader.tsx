@@ -8,6 +8,7 @@ import { useToast } from "../toast";
 import { useBranchParam } from "../hooks";
 import { useBuildVersion } from "../brand";
 import { pathToSlug, slugToPath } from "../docpath";
+import { docsHref, slugFromPath } from "../siteBase";
 import { statusColor } from "../status";
 import { mdToHtml, stripLeadingH1 } from "../markdownConvert";
 import { hydrateEditorImages } from "../assets";
@@ -74,8 +75,7 @@ export function DocsReader() {
   const branchView = branch !== defaultBranch;
 
   const slug = useMemo(() => {
-    const m = location.pathname.match(/^\/docs\/?(.*)$/);
-    return m ? m[1] : "";
+    return slugFromPath(location.pathname);
   }, [location.pathname]);
 
   useEffect(() => {
@@ -297,7 +297,7 @@ export function DocsReader() {
 
   const openDoc = (p: string) => {
     setSidebarOpen(false);
-    navigate(`/docs/${pathToSlug(p)}${branchQuery}`);
+    navigate(docsHref(pathToSlug(p), branchQuery));
   };
 
   const runSearch = async (e: React.FormEvent) => {
@@ -374,7 +374,7 @@ export function DocsReader() {
         </>,
       );
       loadTree();
-      navigate(`/docs?branch=${encodeURIComponent(branch)}`);
+      navigate(docsHref("", `?branch=${encodeURIComponent(branch)}`));
     } catch (err) {
       toast.show(<>Could not delete: {String((err as Error).message)}</>);
     } finally {
@@ -506,7 +506,7 @@ export function DocsReader() {
             onSaved={(savedPath) => {
               setMode("view");
               loadTree();
-              navigate(`/docs/${pathToSlug(savedPath)}${branchQuery}`);
+              navigate(docsHref(pathToSlug(savedPath), branchQuery));
               loadDoc();
             }}
           />

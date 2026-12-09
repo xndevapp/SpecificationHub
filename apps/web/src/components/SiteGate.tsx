@@ -1,6 +1,7 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../auth";
 import { useMeta } from "../brand";
+import { docsHref, isDocsPath } from "../siteBase";
 
 /**
  * Layout route that guards the docs/branches/review pages by site policy:
@@ -16,10 +17,10 @@ export function SiteGate() {
 
   if (!meta) return null; // brief: meta still loading
 
-  const onDocs = location.pathname.startsWith("/docs") || location.pathname === "/";
+  const onDocs = isDocsPath(location.pathname);
 
   if (!meta.linked) {
-    if (!onDocs) return <Navigate to="/docs" replace />;
+    if (!onDocs) return <Navigate to={docsHref()} replace />;
     const admin = authed && role === "admin";
     return (
       <div className="gate-wrap">
@@ -38,7 +39,7 @@ export function SiteGate() {
   // Bound, but the repository itself couldn't be reached (bad token, missing
   // repo…). Admins get the actionable reason; visitors just get the fact.
   if (meta.repoError) {
-    if (!onDocs) return <Navigate to="/docs" replace />;
+    if (!onDocs) return <Navigate to={docsHref()} replace />;
     const admin = authed && role === "admin";
     return (
       <div className="gate-wrap">

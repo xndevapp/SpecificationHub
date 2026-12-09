@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { AppShell } from "./components/AppShell";
 import { SiteGate } from "./components/SiteGate";
 import { useAuth } from "./auth";
+import { docsHref, docsRoot } from "./siteBase";
 
 /**
  * Map an unknown path to a /docs route, so GitHub-style links like
@@ -14,7 +15,7 @@ function DocPathRedirect() {
     .replace(/^\/+/, "")
     .replace(/\.md$/i, "")
     .replace(/\/index$/i, "");
-  const target = rest ? `/docs/${rest}${loc.search}${loc.hash}` : "/docs";
+  const target = docsHref(rest, `${loc.search}${loc.hash}`);
   return <Navigate to={target} replace />;
 }
 import { DocsReader } from "./pages/DocsReader";
@@ -26,7 +27,7 @@ import { AdminSites } from "./pages/AdminSites";
 function RequireAuth({ children }: { children: ReactNode }) {
   const { ready, authed } = useAuth();
   if (!ready) return null; // wait for auth hydration before deciding
-  if (!authed) return <Navigate to="/docs" replace />;
+  if (!authed) return <Navigate to={docsHref()} replace />;
   return <>{children}</>;
 }
 
@@ -47,8 +48,16 @@ export function App() {
 
         {/* Everything else is gated by the site's link state / visibility. */}
         <Route element={<SiteGate />}>
-          <Route index element={<Navigate to="/docs" replace />} />
-          <Route path="/docs/*" element={<DocsReader />} />
+          {/* The reader lives at /docs, or at the site root when the site itself
+              is served under /docs (no /docs/docs/<slug>). */}
+          {docsRoot ? (
+            <>
+              <Route index element={<Navigate to={docsRoot} replace />} />
+              <Route path={`${docsRoot}/*`} element={<DocsReader />} />
+            </>
+          ) : (
+            <Route index element={<DocsReader />} />
+          )}
           {/* Branches is sign-in only; guests are redirected to Docs. */}
           <Route
             path="/branches"
@@ -69,7 +78,7 @@ export function App() {
               </div>
             }
           />
-          <Route path="*" element={<DocPathRedirect />} />
+          <Route path="*" element={docsRoot ? <DocPathRedirect /> : <DocsReader />} />
         </Route>
       </Route>
     </Routes>

@@ -1,5 +1,5 @@
 /** Helpers to translate between doc file paths and `/docs/:slug` URLs. */
-import { withBase } from "./siteBase";
+import { docsHref, withBase } from "./siteBase";
 
 /** docs/04-gait-cycle/index.md -> 04-gait-cycle ; docs/glossary.md -> glossary */
 export function pathToSlug(path: string): string {
@@ -65,5 +65,5 @@ export function resolveDocHref(currentPath: string, href: string, branch: string
   const joined = normalize(`${dir}/${pathPart}`);
   if (!joined.startsWith("docs/") || !joined.toLowerCase().endsWith(".md")) return null;
   const slug = pathToSlug(joined);
-  return `/docs/${slug}?branch=${encodeURIComponent(branch)}${frag}`;
+  return docsHref(slug, `?branch=${encodeURIComponent(branch)}${frag}`);
 }

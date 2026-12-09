@@ -98,6 +98,13 @@ function createApp(): express.Express {
     );
     app.get("*", async (req, res, next) => {
       if (req.path.startsWith("/api/")) return next();
+      // A site served under /docs has its reader at the site root (the web app
+      // drops its own /docs route there), so /docs/docs/<slug> links from before
+      // that change go permanently to /docs/<slug>.
+      if (req.siteBase?.toLowerCase() === "/docs" && /^\/docs(\/|$)/i.test(req.path)) {
+        const rest = req.url.slice("/docs".length);
+        return res.redirect(301, `${req.siteBase}${rest.startsWith("/") ? rest : `/${rest}`}`);
+      }
       // A request for a real static asset that express.static didn't serve (e.g.
       // a stale HTML referenced an old hash) must 404 — never the SPA shell, or
       // the browser rejects "text/html" as a module script. Doc-ish paths (incl.

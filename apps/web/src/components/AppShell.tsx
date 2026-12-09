@@ -6,6 +6,7 @@ import { setViewAccent } from "../status";
 import { ThemeToggle } from "./ThemeToggle";
 import { LoginModal } from "./LoginModal";
 import { Brand, useMeta } from "../brand";
+import { docsHref, isDocsPath } from "../siteBase";
 
 export function AppShell() {
   const { authed, user, role, openLogin, logout } = useAuth();
@@ -14,7 +15,7 @@ export function AppShell() {
   const { navOpen, setNavOpen, setSidebarOpen } = useLayout();
   const location = useLocation();
 
-  const onDocs = location.pathname.startsWith("/docs") || location.pathname === "/";
+  const onDocs = isDocsPath(location.pathname);
   const section = onDocs
     ? "docs"
     : location.pathname.replace(/^\/+/, "").split("/")[0] || "docs";
@@ -55,7 +56,7 @@ export function AppShell() {
             ☰
           </button>
         )}
-        <Link to="/docs" className="brand" title="Docs home">
+        <Link to={docsHref()} className="brand" title="Docs home">
           <Brand />
         </Link>
         <nav className={`nav${navOpen ? " open" : ""}`}>
