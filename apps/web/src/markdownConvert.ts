@@ -11,7 +11,8 @@ const turndown = new TurndownService({
 });
 
 // Serialize images back to Markdown using the repo path stashed in `data-path`
-// (the visible `src` is a served /api/assets URL), so we store ![alt](assets/…).
+// (the visible `src` is a served /api/assets URL), so we store the doc-relative
+// path, e.g. ![alt](../../assets/…).
 turndown.addRule("repoImage", {
   filter: "img",
   replacement: (_content, node) => {

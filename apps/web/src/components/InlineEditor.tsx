@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { FrontMatter } from "@spec/core";
 import { api, ApiError } from "../api";
-import { assetUrl } from "../assets";
+import { assetUrl, relativizeEditorImages } from "../assets";
 import { htmlToMd } from "../markdownConvert";
 import { statusColor } from "../status";
 import { nextVersion } from "../version";
@@ -198,6 +198,7 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
     const path = isNew
       ? (pathRef.current?.textContent || "").trim() || `docs/${slugify(title)}/index.md`
       : initial.path;
+    relativizeEditorImages(bodyRef.current, path);
     const bodyMd = htmlToMd(bodyRef.current?.innerHTML || "");
     const content = `# ${title}\n\n${bodyMd}`;
     const frontmatter: FrontMatter = {

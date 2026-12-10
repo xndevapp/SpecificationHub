@@ -48,7 +48,7 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
   useEffect(() => {
     enhanceCodeBlocks(bodyRef.current);
     renderMermaid(bodyRef.current);
-    resolveImages(bodyRef.current);
+    resolveImages(bodyRef.current, path);
   }, [html]);
 
   const current = () => changes.find((c) => c.id === pop?.id);

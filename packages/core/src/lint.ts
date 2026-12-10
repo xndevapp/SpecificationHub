@@ -4,6 +4,7 @@
 // it runs server-side (MCP `lint_docs`, /api/lint) and could run in the editor.
 
 import { parseFrontmatter, validateFrontmatter, FrontmatterError } from "./index";
+import { isRootAssetSrc, relativeFromDoc, resolveImageSrc } from "./assets";
 
 export type LintSeverity = "error" | "warning";
 export type LintRule = "frontmatter" | "mermaid" | "link" | "image" | "table";
@@ -22,6 +23,12 @@ export interface LintFinding {
 export interface LintContext {
   /** True if a repo file path exists for the lint (e.g. "docs/a/b.md", "assets/x.png"). */
   fileExists: (repoPath: string) => boolean;
+  /**
+   * True if the file is on the linted branch itself (not only inherited from the
+   * base). Optional: when given, an image that exists only on the base branch is
+   * reported, because GitHub can't show it when viewing the branch.
+   */
+  fileOnBranch?: (repoPath: string) => boolean;
 }
 
 // Diagram keywords mermaid accepts as the first token of a block. A block whose
@@ -133,11 +140,27 @@ function lintInline(path: string, line: string, lineNo: number, ctx: LintContext
     const target = raw.split("#")[0];
     if (!target) continue;
     if (isImg) {
-      const repoPath = target.startsWith("assets/") || target.startsWith("/")
-        ? resolveRel("", target)
-        : resolveRel(path, target);
+      const repoPath = resolveImageSrc(path, target) ?? "";
       if (!ctx.fileExists(repoPath)) {
         out.push({ path, rule: "image", severity: "error", line: lineNo, message: `Image asset not found: ${raw}`, snippet: raw });
+        continue;
+      }
+      // The app reads `assets/…` from the repo root, but GitHub resolves image
+      // paths against the doc's folder — so the root form is broken on GitHub.
+      if (isRootAssetSrc(target) && path.includes("/")) {
+        const rel = relativeFromDoc(path, repoPath);
+        out.push({
+          path, rule: "image", severity: "warning", line: lineNo,
+          message: `Image path is relative to the repo root, so GitHub can't show it; write it relative to this doc: ${rel}`,
+          snippet: raw,
+        });
+      }
+      if (ctx.fileOnBranch && !ctx.fileOnBranch(repoPath)) {
+        out.push({
+          path, rule: "image", severity: "warning", line: lineNo,
+          message: `Image ${repoPath} is only on the default branch, so GitHub can't show it on this branch. Saving the doc again copies it here.`,
+          snippet: raw,
+        });
       }
     } else {
       // Only validate links that point at a doc (.md); leave others alone.

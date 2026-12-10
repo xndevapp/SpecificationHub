@@ -15,7 +15,8 @@ export function runLint(
     .listMarkdownFiles(branch)
     .map((path) => ({ path, raw: repo.readFile(branch, path) }));
 
-  const files = new Set<string>(repo.listFiles(branch));
+  const onBranch = new Set<string>(repo.listFiles(branch));
+  const files = new Set<string>(onBranch);
   if (base !== branch) {
     try {
       for (const f of repo.listFiles(base)) files.add(f);
@@ -24,5 +25,12 @@ export function runLint(
     }
   }
 
-  return lintDocs(docs, { fileExists: (p) => files.has(p) }, filter);
+  return lintDocs(
+    docs,
+    {
+      fileExists: (p) => files.has(p),
+      fileOnBranch: base !== branch ? (p) => onBranch.has(p) : undefined,
+    },
+    filter,
+  );
 }

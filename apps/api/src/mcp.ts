@@ -6,6 +6,7 @@ import {
   DOC_STATUSES,
   LINT_RULES,
   parseFrontmatter,
+  relativeFromDoc,
   serializeDoc,
   stampVersion,
   validateFrontmatter,
@@ -219,10 +220,15 @@ default branch (\`${base}\`). A human reviews and accepts your changes.
 - Blockquotes \`> …\`, horizontal rule \`---\`. Links: see "Linking between
   documents" below.
 - Images: to embed one, FIRST call \`add_image\` (pass a public \`url\` or inline
-  base64 \`data\`) — it stores the image and returns ready Markdown like
-  \`![alt](assets/<hash>.png)\`. Put that into the doc. Don't hand-write
-  \`assets/…\` paths; only reference images that \`add_image\` returned (or that
-  already exist). External \`![alt](https://…)\` URLs also render.
+  base64 \`data\`, plus \`doc\` = the path of the doc it goes into). It stores the
+  image in the repo-root \`assets/\` folder and returns ready Markdown with a path
+  RELATIVE to that doc, e.g. from \`docs/04-gait-cycle/index.md\`:
+  \`![alt](../../assets/<hash>.png)\`. Paste it as is: relative paths work both in
+  the app and on GitHub. The root form \`assets/<hash>.png\` works only in the app
+  (\`lint_docs\` warns about it). Saving the doc on your branch also copies the
+  image onto that branch, so GitHub shows it while the branch is in review.
+  Don't invent hashes; only reference images that \`add_image\` returned (or
+  that already exist). External \`![alt](https://…)\` URLs also render.
 - Diagrams: a \`mermaid\` fenced block renders as a real diagram (flowchart,
   sequence, state, etc.). Prefer this over ASCII art. Example:
   \`\`\`
@@ -1001,9 +1007,12 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         description:
           "Store an image so a document can display it. Provide EITHER a public `url` to fetch, OR " +
           "inline `data` (a base64 string or a data: URL). The image is saved on the default branch " +
-          "as assets/<hash>.<ext> (shared by all branches, so it survives review). The result " +
-          "includes ready-to-paste Markdown — put that `![alt](assets/…)` into a doc via save_doc/" +
-          "edit_doc. Supported types: png, jpg, gif, webp, svg, avif (max 25MB).",
+          "as assets/<hash>.<ext> at the repo root (shared by all branches). Pass `doc` — the path " +
+          "of the doc the image goes into — and the returned Markdown uses a path relative to that " +
+          "doc (e.g. `![alt](../../assets/<hash>.png)` from docs/x/index.md), which works in the app " +
+          "AND on GitHub. Paste it into the doc via save_doc/edit_doc; saving the doc on a branch " +
+          "copies the image onto that branch too. Supported types: png, jpg, gif, webp, svg, avif " +
+          "(max 25MB).",
         inputSchema: {
           url: z.string().describe("Public http(s) URL of the image to fetch (omit if using data)").optional(),
           data: z
@@ -1012,10 +1021,17 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
             .optional(),
           alt: z.string().optional().describe("Alt text used in the returned Markdown"),
           filename: z.string().optional().describe("Original filename — helps infer the type"),
+          doc: z
+            .string()
+            .optional()
+            .describe(
+              "Path of the doc the image will be embedded in (e.g. docs/04-gait-cycle/index.md). " +
+                "The returned Markdown is then relative to it, as GitHub needs. Strongly recommended.",
+            ),
         },
         outputSchema: { path: z.string(), markdown: z.string() },
       },
-      async ({ url, data, alt, filename }) => {
+      async ({ url, data, alt, filename, doc }) => {
         try {
           const img = data
             ? decodeImageData(data)
@@ -1032,8 +1048,14 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           });
           if (!ext) return fail("Unsupported or unrecognized image type (png, jpg, gif, webp, svg, avif).");
           const repoPath = gitlib.addImage(base, img.buf, ext, principal.name);
-          const md = `![${alt || ""}](${repoPath})`;
-          return ok(`Stored ${repoPath}. Embed it in a doc with:\n\n${md}`, { path: repoPath, markdown: md });
+          const docPath = (doc || "").trim().replace(/^\/+/, "");
+          const src = docPath ? relativeFromDoc(docPath, repoPath) : repoPath;
+          const md = `![${alt || ""}](${src})`;
+          const note = docPath
+            ? `Embed it in ${docPath} with:`
+            : "Embed it with the Markdown below — but this repo-root path won't show on GitHub. " +
+              "Call add_image again with `doc` (same bytes → same file) to get the doc-relative path:";
+          return ok(`Stored ${repoPath}. ${note}\n\n${md}`, { path: repoPath, markdown: md });
         } catch (e) {
           return fail(String((e as Error).message));
         }

@@ -50,7 +50,7 @@ export function InlineChanges({ path, base, content, frontmatter, suggestions, r
   useEffect(() => {
     enhanceCodeBlocks(bodyRef.current);
     renderMermaid(bodyRef.current);
-    resolveImages(bodyRef.current);
+    resolveImages(bodyRef.current, path);
   }, [html]);
 
   const current = (): Change | undefined => changes.find((c) => c.id === pop?.id);

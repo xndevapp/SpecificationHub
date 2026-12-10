@@ -558,8 +558,10 @@ export function createRouter(): Router {
   // ---- Image assets ----
   // Images are content-addressed binary blobs stored under assets/ on the
   // default branch (immutable, shared by every branch and already present when a
-  // doc is accepted into main — no per-branch propagation needed). Upload commits
-  // (and pushes) the blob; docs reference it as ![alt](assets/<hash>.<ext>).
+  // doc is accepted into main). Saving a doc on another branch also copies the
+  // images it references onto that branch, so GitHub shows them in review. Upload commits
+  // (and pushes) the blob; docs reference it by a path relative to the doc, e.g.
+  // ![alt](../../assets/<hash>.<ext>) — the form both the app and GitHub resolve.
   router.post(
     "/assets",
     express.raw({ type: () => true, limit: "25mb" }),

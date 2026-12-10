@@ -75,7 +75,7 @@ export function Markdown({ content, currentPath, branch }: Props) {
         img({ src, alt, title }) {
           return (
             <img
-              src={resolveImgSrc(typeof src === "string" ? src : "")}
+              src={resolveImgSrc(typeof src === "string" ? src : "", currentPath)}
               alt={alt ?? ""}
               title={title}
               loading="lazy"

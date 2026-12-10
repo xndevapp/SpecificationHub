@@ -9,6 +9,7 @@ import type { SiteContext } from "./site.js";
 import {
   parseFrontmatter,
   promoteOnAccept,
+  referencedAssets,
   serializeDoc,
   stampVersion,
   type DiffFile,
@@ -411,6 +412,27 @@ export class SiteRepo {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, content, "utf8");
     inDir(dir, ["add", "--", filePath]);
+    this.copyReferencedAssets(branch, filePath, content);
+  }
+
+  /**
+   * Images are stored on the default branch only. When a doc on another branch
+   * references one, stage a copy of it on that branch too (same bytes, same
+   * path), so GitHub can show the image while the branch is under review. The
+   * copy goes into the same commit as the doc; accepting the doc later is a
+   * no-op for the identical blob.
+   */
+  private copyReferencedAssets(branch: string, filePath: string, content: string): void {
+    const base = this.site.defaultBranch;
+    if (branch === base || !/^docs\/.*\.md$/i.test(filePath)) return;
+    for (const asset of referencedAssets(filePath, content)) {
+      if (this.fileExists(branch, asset) || !this.fileExists(base, asset)) continue;
+      try {
+        this.writeBinaryToBranch(branch, asset, this.readBinary(base, asset));
+      } catch {
+        /* best effort — the app still serves the image from the default branch */
+      }
+    }
   }
 
   /** Stage a binary file (e.g. an uploaded image) on a branch's worktree. */

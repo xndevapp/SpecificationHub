@@ -325,7 +325,7 @@ export function DocsReader() {
     setEditorInit({
       path: doc.path,
       frontmatter: doc.frontmatter,
-      bodyHtml: hydrateEditorImages(mdToHtml(stripLeadingH1(doc.content))),
+      bodyHtml: hydrateEditorImages(mdToHtml(stripLeadingH1(doc.content)), doc.path),
     });
     setMode("edit");
   };

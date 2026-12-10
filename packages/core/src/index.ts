@@ -203,3 +203,4 @@ export function isValidRole(role: string): role is Role {
 }
 
 export * from "./lint";
+export * from "./assets";
