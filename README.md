@@ -157,9 +157,10 @@ repo and given its own brand:
 
 - per deployment set **`GITHUB_REPO`** (its docs repo) and **`BRAND_NAME`**
   (its title — read at runtime, so one image serves all);
-- the GitHub Action triggers every configured Coolify webhook on an app push —
-  set `COOLIFY_WEBHOOK`, `COOLIFY_WEBHOOK_2`, and `COOLIFY_WEBHOOK_3` (all
-  optional) as repo secrets.
+- the GitHub Action builds the image for amd64 and arm64 on an app push to
+  `main`, then triggers every configured Coolify webhook: repo secrets
+  `COOLIFY_WEBHOOK` and `COOLIFY_WEBHOOK_2` (both optional), authorised with
+  `COOLIFY_TOKEN` (`COOLIFY_TOKEN_2` if the second server has its own token).
 
 ## GitHub-backed mode (PR workflow)
 
