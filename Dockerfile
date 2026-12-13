@@ -50,6 +50,7 @@ COPY --from=builder /app/node_modules ./node_modules
 # rather than hoisting to the root, so copy the workspace's node_modules too.
 COPY --from=builder /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/healthcheck.mjs ./apps/api/healthcheck.mjs
 # Drizzle migrations are read at runtime (apps/api/drizzle, resolved relative to dist).
 COPY --from=builder /app/apps/api/drizzle ./apps/api/drizzle
 COPY --from=builder /app/apps/web/dist ./apps/web/dist

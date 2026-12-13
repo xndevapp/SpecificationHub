@@ -167,12 +167,20 @@ function createApp(): express.Express {
 async function main(): Promise<void> {
   await bootstrap();
   const app = createApp();
-  app.listen(config.port, () => {
+  const server = app.listen(config.port, () => {
     console.log(`Specification Hub listening on http://localhost:${config.port}`);
     console.log(`  Docs:   http://localhost:${config.port}/docs`);
     console.log(`  Admin:  http://localhost:${config.port}/admin`);
     console.log(`  Health: http://localhost:${config.port}/api/health`);
     console.log(`  Data:   ${config.dataDir}`);
+  });
+
+  // As PID 1 in the container node ignores SIGTERM unless it is handled, so every
+  // deploy waited for the kill timeout. Let running requests finish; live update
+  // streams never end on their own, hence the limit.
+  process.once("SIGTERM", () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
   });
 }
 
