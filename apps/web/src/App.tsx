@@ -63,20 +63,14 @@ export function App() {
             path="/branches"
             element={
               <RequireAuth>
-                <div className="page">
-                  <AdminBranches />
-                </div>
+                <AdminBranches />
               </RequireAuth>
             }
           />
           {/* Review is readable by everyone; its write actions are gated inside. */}
           <Route
             path="/review"
-            element={
-              <div className="page">
-                <AdminDiff />
-              </div>
-            }
+            element={<AdminDiff />}
           />
           <Route path="*" element={docsRoot ? <DocPathRedirect /> : <DocsReader />} />
         </Route>

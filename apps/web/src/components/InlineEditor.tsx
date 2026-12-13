@@ -1,15 +1,32 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Block,
+  Button,
+  Caption,
+  Cell,
+  Code,
+  CommandMenu,
+  Editable,
+  IconChevronDown,
+  IconImage,
+  Menu,
+  MenuItem,
+  Note,
+  Prose,
+  Row,
+  Spacer,
+  Tag,
+  TagsInput,
+} from "line-ui";
 import type { FrontMatter } from "@spec/core";
 import { api, ApiError } from "../api";
 import { assetUrl, relativizeEditorImages } from "../assets";
 import { htmlToMd } from "../markdownConvert";
-import { statusColor } from "../status";
+import { STATUSES, StatusMark } from "../status";
 import { nextVersion } from "../version";
 import { useToast } from "../toast";
 
-const STATUSES = ["request", "draft", "review", "stable", "deprecated", "experimental"] as const;
-
-const SLASH: { ic: string; k: string; run: () => void }[] = [
+const SLASH: { ic: ReactNode; k: string; run: () => void }[] = [
   { ic: "H2", k: "Heading", run: () => document.execCommand("formatBlock", false, "h2") },
   { ic: "H3", k: "Subheading", run: () => document.execCommand("formatBlock", false, "h3") },
   { ic: "B", k: "Bold", run: () => document.execCommand("bold") },
@@ -41,19 +58,17 @@ interface Props {
 
 export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Props) {
   const toast = useToast();
-  const titleRef = useRef<HTMLSpanElement>(null);
-  const pathRef = useRef<HTMLDivElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const slashRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLElement>(null);
+  const pathRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLElement>(null);
   const pathEdited = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [status, setStatus] = useState<string>(String(initial.frontmatter.status || "draft"));
-  const [statusMenu, setStatusMenu] = useState(false);
+  const [statusButton, setStatusButton] = useState<HTMLElement | null>(null); // set while its menu is open
   const [tags, setTags] = useState<string[]>(initial.frontmatter.tags ?? []);
-  const [tagInput, setTagInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [slash, setSlash] = useState<{ open: boolean; x: number; y: number; active: number }>({
@@ -71,8 +86,6 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
     if (isNew) setTimeout(() => titleRef.current?.focus(), 40);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const hl = { ["--hl" as string]: statusColor(status) } as CSSProperties;
 
   const onTitleInput = () => {
     if (isNew && !pathEdited.current && pathRef.current && titleRef.current) {
@@ -141,7 +154,7 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
       void uploadAndInsert(f);
     }
   };
-  const slashItems = [...SLASH, { ic: "🖼", k: "Image", run: openImagePicker }];
+  const slashItems = [...SLASH, { ic: <IconImage size={16} />, k: "Image", run: openImagePicker }];
 
   const openSlash = () => {
     const sel = window.getSelection();
@@ -149,7 +162,7 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
     const r = sel.getRangeAt(0).getClientRects()[0] || sel.getRangeAt(0).getBoundingClientRect();
     setSlash({
       open: true,
-      x: Math.min(r.left || 120, window.innerWidth - 230),
+      x: r.left || 120,
       y: (r.bottom || 140) + 6,
       active: 0,
     });
@@ -186,12 +199,6 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
     }
   };
 
-  const addTag = (raw: string) => {
-    const v = raw.trim().replace(/^#+/, "");
-    if (v && !tags.includes(v)) setTags([...tags, v]);
-    setTagInput("");
-  };
-
   const save = async () => {
     setErr("");
     const title = (titleRef.current?.textContent || "").trim() || "Untitled";
@@ -217,7 +224,7 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
         const res = await api.commit(branch, `Update ${path}`);
         toast.show(
           <>
-            Saved — commit <code>{res.sha.slice(0, 7)}</code> on <code>{res.branch}</code>
+            Saved — commit <Code>{res.sha.slice(0, 7)}</Code> on <Code>{res.branch}</Code>
           </>,
         );
       } catch {
@@ -232,132 +239,96 @@ export function InlineEditor({ initial, isNew, branch, onCancel, onSaved }: Prop
   };
 
   return (
-    <div style={hl}>
-      <div className="doc-meta">
-        <span className="status-edit">
-          <button
-            type="button"
-            className="badge-draft status-badge"
-            style={{ ["--c" as string]: statusColor(status) } as CSSProperties}
-            onClick={(e) => {
-              e.stopPropagation();
-              setStatusMenu((v) => !v);
-            }}
+    <Block>
+      <Cell>
+        <Row>
+          <Button
+            size="s"
+            before={<StatusMark status={status} />}
+            after={<IconChevronDown size={14} />}
+            aria-haspopup="menu"
+            onClick={(e) => setStatusButton(e.currentTarget)}
           >
-            {status.toUpperCase()}
-          </button>
-          <div className={`status-menu${statusMenu ? " open" : ""}`}>
+            {status}
+          </Button>
+          <Menu
+            open={!!statusButton}
+            anchor={statusButton}
+            onClose={() => setStatusButton(null)}
+            aria-label="Status"
+            width={200}
+          >
             {STATUSES.map((o) => (
-              <div
+              <MenuItem
                 key={o}
-                className={`status-opt${o === status ? " sel" : ""}`}
+                icon={<StatusMark status={o} />}
+                checked={o === status}
                 onClick={() => {
                   setStatus(o);
-                  setStatusMenu(false);
+                  setStatusButton(null);
                 }}
               >
-                <span className="sdot" style={{ ["--sd" as string]: statusColor(o) } as CSSProperties} />
                 {o}
-              </div>
+              </MenuItem>
             ))}
-          </div>
-        </span>
-        <span className="pill">v{String(initial.frontmatter.version || "0.1.0")}</span>
-        <span className="tags-edit">
-          {tags.map((t) => (
-            <span className="tag-chip" key={t}>
-              #{t}
-              <button type="button" className="tag-x" onClick={() => setTags(tags.filter((x) => x !== t))}>
-                ×
-              </button>
-            </span>
-          ))}
-          <input
-            className="tag-add"
-            placeholder="+ tag"
-            value={tagInput}
-            onChange={(e) => setTagInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === ",") {
-                e.preventDefault();
-                addTag(tagInput);
-              } else if (e.key === "Backspace" && !tagInput && tags.length) {
-                setTags(tags.slice(0, -1));
-              }
+          </Menu>
+          <Tag>v{String(initial.frontmatter.version || "0.1.0")}</Tag>
+          <TagsInput value={tags} onChange={setTags} prefix="#" placeholder="+ tag" aria-label="Add a tag" />
+          <Spacer />
+          <Button size="s" onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
+          <Button size="s" mode="primary" loading={busy} loadingLabel="Saving…" onClick={save}>
+            {isNew ? "Create & push" : "Save & push"}
+          </Button>
+        </Row>
+        <Caption>
+          <Editable
+            ref={pathRef}
+            enabled={isNew}
+            as="span"
+            aria-label="Path"
+            placeholder="docs/section/index.md"
+            onInput={() => {
+              pathEdited.current = true;
             }}
           />
-        </span>
-        <span className="doc-actions">
-          <button className="btn btn-ghost doc-act-btn" onClick={onCancel} disabled={busy}>
-            Cancel
-          </button>
-          <button className="btn btn-primary doc-act-btn" onClick={save} disabled={busy}>
-            {busy ? "Saving…" : isNew ? "Create & push" : "Save & push"}
-          </button>
-        </span>
-      </div>
-
-      <div
-        className="doc-path"
-        ref={pathRef}
-        data-ph="docs/section/index.md"
-        contentEditable={isNew}
-        suppressContentEditableWarning
-        onInput={() => {
-          pathEdited.current = true;
-        }}
-      />
-      <div className="doc-rule" />
-      <h1>
-        <span
-          className="hl"
-          ref={titleRef}
-          contentEditable
-          suppressContentEditableWarning
-          data-ph="Untitled document"
-          onInput={onTitleInput}
+        </Caption>
+        {err && <Note mode="error">{err}</Note>}
+      </Cell>
+      <Cell roomy>
+        <Prose>
+          <Editable
+            as="h1"
+            ref={titleRef}
+            aria-label="Title"
+            placeholder="Untitled document"
+            onInput={onTitleInput}
+          />
+        </Prose>
+        <Editable
+          as={Prose}
+          ref={bodyRef}
+          aria-label="Text"
+          aria-multiline
+          placeholder="Start writing…  (type / for blocks)"
+          onKeyUp={onBodyKeyUp}
+          onKeyDown={onBodyKeyDown}
+          onPaste={onBodyPaste}
+          onDrop={onBodyDrop}
+          onBlur={() => setTimeout(closeSlash, 150)}
         />
-      </h1>
-      <div
-        className="doc-body"
-        ref={bodyRef}
-        contentEditable
-        suppressContentEditableWarning
-        data-ph="Start writing…  (type / for blocks)"
-        onKeyUp={onBodyKeyUp}
-        onKeyDown={onBodyKeyDown}
-        onPaste={onBodyPaste}
-        onDrop={onBodyDrop}
-        onBlur={() => setTimeout(closeSlash, 150)}
+        <input ref={fileRef} type="file" accept="image/*" hidden onChange={onFilePicked} />
+        {uploading && <Caption>Uploading image…</Caption>}
+      </Cell>
+      <CommandMenu
+        open={slash.open}
+        at={slash}
+        active={slash.active}
+        items={slashItems.map((o) => ({ key: o.k, icon: o.ic, label: o.k }))}
+        onSelect={applySlash}
+        aria-label="Blocks"
       />
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/*"
-        style={{ display: "none" }}
-        onChange={onFilePicked}
-      />
-      {uploading && <div className="muted" style={{ marginTop: 8, fontSize: 13 }}>Uploading image…</div>}
-
-      {err && <div className="banner bad" style={{ marginTop: 16 }}>{err}</div>}
-
-      {slash.open && (
-        <div className="slash-menu open" ref={slashRef} style={{ left: slash.x, top: slash.y }}>
-          {slashItems.map((o, i) => (
-            <div
-              key={o.k}
-              className={`slash-item${i === slash.active ? " active" : ""}`}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                applySlash(i);
-              }}
-            >
-              <span className="si-ic" dangerouslySetInnerHTML={{ __html: o.ic }} />
-              {o.k}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    </Block>
   );
 }

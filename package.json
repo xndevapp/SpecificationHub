@@ -14,7 +14,8 @@
     "build": "npm -w @spec/web run build && npm -w @spec/api run build",
     "build:web": "npm -w @spec/web run build",
     "build:api": "npm -w @spec/api run build",
-    "start": "node apps/api/dist/index.js"
+    "start": "node apps/api/dist/index.js",
+    "sync:line-ui": "node scripts/sync-line-ui.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",

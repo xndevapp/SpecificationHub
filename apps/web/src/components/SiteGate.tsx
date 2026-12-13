@@ -1,7 +1,9 @@
+import { IconFile, IconLock, IconWarning } from "line-ui";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../auth";
 import { useMeta } from "../brand";
 import { docsHref, isDocsPath } from "../siteBase";
+import { EmptyState } from "./EmptyState";
 
 /**
  * Layout route that guards the docs/branches/review pages by site policy:
@@ -23,16 +25,11 @@ export function SiteGate() {
     if (!onDocs) return <Navigate to={docsHref()} replace />;
     const admin = authed && role === "admin";
     return (
-      <div className="gate-wrap">
-        <section className="card site-gate">
-          <h2>{admin ? "Repository not connected" : "Nothing here yet"}</h2>
-          <p className="muted">
-            {admin
-              ? "This address isn’t linked to a documentation repository yet."
-              : "This site doesn’t have any documentation yet."}
-          </p>
-        </section>
-      </div>
+      <EmptyState
+        icon={<IconFile size={32} />}
+        title={admin ? "Repository not connected" : "Nothing here yet"}
+        subtitle={admin ? "This address isn’t linked to a documentation repository yet." : "This site doesn’t have any documentation yet."}
+      />
     );
   }
 
@@ -42,25 +39,21 @@ export function SiteGate() {
     if (!onDocs) return <Navigate to={docsHref()} replace />;
     const admin = authed && role === "admin";
     return (
-      <div className="gate-wrap">
-        <section className="card site-gate">
-          <h2>{admin ? "Repository unavailable" : "Documentation unavailable"}</h2>
-          <p className="muted">
-            {admin ? meta.repoError : "This documentation can’t be loaded right now."}
-          </p>
-        </section>
-      </div>
+      <EmptyState
+        icon={<IconWarning size={32} />}
+        title={admin ? "Repository unavailable" : "Documentation unavailable"}
+        subtitle={admin ? meta.repoError : "This documentation can’t be loaded right now."}
+      />
     );
   }
 
   if (meta.private && !authed) {
     return (
-      <div className="gate-wrap">
-        <section className="card site-gate">
-          <h2>Private documentation</h2>
-          <p className="muted">This documentation is private.</p>
-        </section>
-      </div>
+      <EmptyState
+        icon={<IconLock size={32} />}
+        title="Private documentation"
+        subtitle="This documentation is private."
+      />
     );
   }
 

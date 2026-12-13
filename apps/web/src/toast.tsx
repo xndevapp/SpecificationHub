@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { ToastStack, useToasts } from "line-ui";
 
 type ToastKind = "good" | "bad";
 
@@ -13,25 +14,15 @@ export function useToast(): ToastCtx {
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [content, setContent] = useState<ReactNode>(null);
-  const [kind, setKind] = useState<ToastKind>("good");
-  const [visible, setVisible] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>();
-
-  const show = useCallback((node: ReactNode, k: ToastKind = "good") => {
-    setContent(node);
-    setKind(k);
-    setVisible(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setVisible(false), 4200);
-  }, []);
-
+  const { toasts, push, dismiss } = useToasts(4200);
+  const value = useMemo<ToastCtx>(
+    () => ({ show: (node, kind = "good") => push(node, kind === "bad" ? "error" : "ok") }),
+    [push],
+  );
   return (
-    <Ctx.Provider value={{ show }}>
+    <Ctx.Provider value={value}>
       {children}
-      <div className={`toast${visible ? " show" : ""}`}>
-        <div className={`banner ${kind}`}>{content}</div>
-      </div>
+      <ToastStack toasts={toasts} onDismiss={dismiss} position="bottom-end" />
     </Ctx.Provider>
   );
 }

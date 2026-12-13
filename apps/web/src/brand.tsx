@@ -84,18 +84,3 @@ export function useBuildVersion(): string {
   }, []);
   return version;
 }
-
-/**
- * Render the brand with the first word plain and the rest emphasised (matching
- * the original "Specification Hub" look); a single-word brand renders plain.
- */
-export function Brand() {
-  const brand = useBrand();
-  const sp = brand.indexOf(" ");
-  if (sp < 0) return <>{brand}</>;
-  return (
-    <>
-      {brand.slice(0, sp)} <b>{brand.slice(sp + 1)}</b>
-    </>
-  );
-}

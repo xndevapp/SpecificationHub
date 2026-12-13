@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { parseFrontmatter, serializeDoc, type FrontMatter } from "@spec/core";
+import { Button, Code, Row, Textarea } from "line-ui";
 import type { FileSuggestion } from "../api";
 import { api } from "../api";
 import { useToast } from "../toast";
-import { applyChange, changeParts, changesFor, renderTrackedHtml, type Change } from "../trackChanges";
+import { applyChange, changesFor, renderTrackedHtml } from "../trackChanges";
 import { rewriteDocLinks } from "../docpath";
-import { enhanceCodeBlocks, renderMermaid } from "../codeHighlight";
-import { resolveImages } from "../assets";
 import { nextVersion } from "../version";
+import { TrackedBody, type Spot } from "./TrackedBody";
 
 interface Props {
   path: string;
@@ -21,17 +21,10 @@ interface Props {
   onEditing: (editing: boolean) => void;
 }
 
-interface Pop {
-  id: string;
-  part: number; // which of the change's pieces was clicked
-  x: number;
-  y: number;
-}
-
 export function InlineChanges({ path, base, content, frontmatter, suggestions, readOnly, onResolved, onEditing }: Props) {
   const toast = useToast();
   const [dismissed, setDismissed] = useState<string[]>([]);
-  const [pop, setPop] = useState<Pop | null>(null);
+  const [spot, setSpot] = useState<Spot | null>(null);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,166 +42,88 @@ export function InlineChanges({ path, base, content, frontmatter, suggestions, r
       ),
     [content, suggestions],
   );
-  const visible = changes.filter((c) => !dismissed.includes(c.id));
-  const html = useMemo(
-    () => rewriteDocLinks(renderTrackedHtml(content, visible), path, base),
-    [content, visible, path, base],
-  );
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    enhanceCodeBlocks(bodyRef.current);
-    renderMermaid(bodyRef.current);
-    resolveImages(bodyRef.current, path);
-  }, [html]);
+  const html = useMemo(() => {
+    const visible = changes.filter((c) => !dismissed.includes(c.id));
+    return rewriteDocLinks(renderTrackedHtml(content, visible), path, base);
+  }, [content, changes, dismissed, path, base]);
 
-  const current = (): Change | undefined => changes.find((c) => c.id === pop?.id);
+  const change = changes.find((c) => c.id === spot?.id);
 
-  // Close the popover on any click outside it (and outside a change).
-  useEffect(() => {
-    if (!pop) return;
-    const onDocClick = (e: MouseEvent) => {
-      const t = e.target as HTMLElement;
-      if (t.closest(".sug-pop") || t.closest(".sug")) return;
-      setPop(null);
-      setEditing(false);
-    };
-    document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
-  }, [pop]);
-
-  const place = (el: HTMLElement): { x: number; y: number } => {
-    const r = el.getBoundingClientRect();
-    return { x: Math.min(r.left, window.innerWidth - 240), y: r.bottom + 8 };
-  };
-
-  const onClick = (e: React.MouseEvent) => {
-    const el = (e.target as HTMLElement).closest(".sug") as HTMLElement | null;
-    if (!el) {
-      setPop(null);
-      setEditing(false);
-      return;
-    }
-    const id = el.dataset.id!;
-    setPop({ id, part: changeParts(bodyRef.current, id).indexOf(el), ...place(el) });
+  const pick = useCallback((next: Spot | null) => {
+    setSpot(next);
     setEditing(false);
-  };
-
-  // Keep the popover glued to its change while the page scrolls or resizes
-  // (it's position:fixed, so without this it drifts away from the content).
-  useEffect(() => {
-    if (!pop) return;
-    let raf = 0;
-    const reposition = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const parts = changeParts(bodyRef.current, pop.id);
-        const el = parts[pop.part] ?? parts[0];
-        if (el) setPop((p) => (p ? { ...p, ...place(el) } : p));
-      });
-    };
-    reposition(); // the text around it may just have been updated
-    window.addEventListener("scroll", reposition, true);
-    window.addEventListener("resize", reposition);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", reposition, true);
-      window.removeEventListener("resize", reposition);
-    };
-  }, [pop?.id, pop?.part, html]);
-
-  // The buttons act on the whole change, so show all of its pieces.
-  useEffect(() => {
-    if (!pop) return;
-    const parts = changeParts(bodyRef.current, pop.id);
-    parts.forEach((el) => el.classList.add("active"));
-    return () => parts.forEach((el) => el.classList.remove("active"));
-  }, [pop?.id, html]);
-
-  const close = () => {
-    setPop(null);
-    setEditing(false);
-  };
+  }, []);
 
   const accept = async () => {
-    const c = current();
-    if (!c) return;
+    if (!change) return;
     setBusy(true);
     try {
-      const nextBody = applyChange(content, c, editing ? editText : undefined);
+      const nextBody = applyChange(content, change, editing ? editText : undefined);
       const full = serializeDoc({ ...frontmatter, version: nextVersion(frontmatter.version) }, nextBody);
-      await api.acceptSuggestion(path, base, full, `Accept change from ${c.branch}`, c.branch);
+      await api.acceptSuggestion(path, base, full, `Accept change from ${change.branch}`, change.branch);
       toast.show(
         <>
-          Change from <code>{c.branch}</code> applied to <code>{base}</code>
+          Change from <Code>{change.branch}</Code> applied to <Code>{base}</Code>
         </>,
       );
-      close();
+      pick(null);
       onResolved();
     } catch (err) {
-      toast.show(<>Could not apply: {String((err as Error).message)}</>);
+      toast.show(<>Could not apply: {String((err as Error).message)}</>, "bad");
     } finally {
       setBusy(false);
     }
   };
 
   const startEdit = () => {
-    const c = current();
-    if (!c) return;
-    setEditText(c.newBlocks.join("\n\n"));
+    if (!change) return;
+    setEditText(change.newBlocks.join("\n\n"));
     setEditing(true);
   };
   const reject = () => {
-    if (pop) setDismissed((d) => [...d, pop.id]);
-    close();
+    if (change) setDismissed((d) => [...d, change.id]);
+    pick(null);
   };
 
-  const c = current();
   return (
-    <>
-      <div ref={bodyRef} className="doc-body has-change" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
-      {pop && c && (
-        <div
-          className={`sug-pop open${readOnly ? " compact" : ""}`}
-          style={{ left: pop.x, top: pop.y }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="sp-head">
-            from <b>{c.branch}</b>
-          </div>
-          {readOnly ? null : editing ? (
-            <>
-              <textarea
-                className="field"
-                style={{ minHeight: 96, fontFamily: "var(--font-mono)", fontSize: 13, marginBottom: 8 }}
-                value={editText}
-                onChange={(e) => setEditText(e.target.value)}
-              />
-              <div className="sp-acts">
-                <button className="btn btn-good sp-btn" disabled={busy} onClick={accept}>
-                  Apply
-                </button>
-                <button className="btn btn-ghost sp-btn" disabled={busy} onClick={() => setEditing(false)}>
-                  Cancel
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="sp-acts">
-              <button className="btn btn-good sp-btn" disabled={busy} onClick={accept}>
-                {busy ? "…" : "Accept"}
-              </button>
-              {c.kind !== "del" && (
-                <button className="btn btn-ghost sp-btn" disabled={busy} onClick={startEdit}>
-                  Edit
-                </button>
-              )}
-              <button className="btn btn-ghost sp-btn" disabled={busy} onClick={reject}>
-                Reject
-              </button>
-            </div>
+    <TrackedBody html={html} path={path} spot={change ? spot : null} onSpot={pick}>
+      <div>
+        from <Code>{change?.branch}</Code>
+      </div>
+      {readOnly ? null : editing ? (
+        <>
+          <Textarea
+            mono
+            autoFocus
+            rows={8}
+            aria-label="New text"
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+          />
+          <Row>
+            <Button size="s" mode="primary" loading={busy} onClick={accept}>
+              Apply
+            </Button>
+            <Button size="s" disabled={busy} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+          </Row>
+        </>
+      ) : (
+        <Row>
+          <Button size="s" mode="primary" loading={busy} onClick={accept}>
+            Accept
+          </Button>
+          {change?.kind !== "del" && (
+            <Button size="s" disabled={busy} onClick={startEdit}>
+              Edit
+            </Button>
           )}
-        </div>
+          <Button size="s" disabled={busy} onClick={reject}>
+            Reject
+          </Button>
+        </Row>
       )}
-    </>
+    </TrackedBody>
   );
 }

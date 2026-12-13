@@ -1,0 +1,5542 @@
+/*
+ * line-ui — сетка из тонких линий, светлые панели в ячейках, моноширинный текст, оранжевый акцент.
+ * Только прямые линии: без скруглений, теней и градиентов (срез угла у кнопки — тоже прямая).
+ * Всё стоит на месте сразу; движется только то, что меняет положение при смене состояния
+ * (метка выбранной строки, заливка выбранного варианта) — переезжает на новое место.
+ *
+ * Совместимость (см. README): Safari / iOS 15+, Chrome и Android WebView 87+, Firefox 78+.
+ * Поэтому здесь нет вложенности CSS, @layer, :has(), color-mix(), overflow: clip, единиц dvh/svh.
+ */
+
+/* ── Токены ───────────────────────────────────────────────────────────────────────── */
+
+:root {
+    --lu-font:            'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+    --lu-font-display:    'Tektur', 'Roboto Mono', ui-monospace, monospace;
+    --lu-font-size:       13px;
+    --lu-font-size-small: 11px;
+    --lu-font-size-title: 15px;
+    --lu-line-height:     1.5;
+    --lu-label-spacing:   0.06em; /* разрядка подписей и кнопок ЗАГЛАВНЫМИ */
+
+    --lu-line:            1px;    /* линия */
+    --lu-line-thick:      2px;    /* метка выбранного, линия заметки */
+
+    --lu-gutter:          12px;   /* от края экрана до линии сетки */
+    --lu-pad:             14px;   /* поля внутри ячейки */
+    --lu-row:             48px;   /* высота строки списка */
+    --lu-control:         40px;   /* высота кнопки */
+    --lu-chamfer:         7px;    /* срез угла у кнопки */
+    --lu-corner:          8px;    /* длина уголка-метки */
+
+    --lu-move:            320ms;  /* переезд на новое место */
+    --lu-ease:            cubic-bezier(0.16, 0.84, 0.24, 1);
+
+    --lu-color-bg:        #E5E5E5;
+    --lu-color-surface:   #F3F3F3;
+    --lu-color-grid:      #C9C9C9; /* линии сетки и рамок */
+    --lu-color-line:      #131313; /* чёткие линии */
+    --lu-color-text:      #131313;
+    --lu-color-secondary: #6A6A6A;
+    --lu-color-muted:     #A3A3A3;
+    --lu-color-accent:    #FF6A1A;
+    --lu-color-on-accent: #131313;
+    --lu-color-on-fill:   #F3F3F3; /* текст на чёрной заливке */
+    --lu-color-press:     rgba(19, 19, 19, 0.06);
+    --lu-color-negative:  #D0342C;
+    --lu-color-scrim:     rgba(19, 19, 19, 0.36);    /* затемнение под окном-диалогом */
+    --lu-color-hud:       rgba(243, 243, 243, 0.82); /* панель HUD поверх игры */
+    --lu-color-hud-solid: rgba(243, 243, 243, 0.94);
+    --lu-input-font-size: 16px; /* 16px: при меньшем шрифте iOS увеличивает страницу при вводе */
+}
+
+[data-lu-theme="dark"] {
+    --lu-color-bg:        #111111;
+    --lu-color-surface:   #1A1A1A;
+    --lu-color-grid:      #2E2E2E;
+    --lu-color-line:      #EDEDED;
+    --lu-color-text:      #EDEDED;
+    --lu-color-secondary: #9A9A9A;
+    --lu-color-muted:     #5E5E5E;
+    --lu-color-on-fill:   #111111;
+    --lu-color-press:     rgba(237, 237, 237, 0.07);
+    --lu-color-negative:  #FF6B5E;
+    --lu-color-scrim:     rgba(0, 0, 0, 0.6);
+    --lu-color-hud:       rgba(17, 17, 17, 0.72);
+    --lu-color-hud-solid: rgba(17, 17, 17, 0.9);
+}
+
+/* Тема не задана явно — как в системе. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-lu-theme]) {
+        --lu-color-bg:        #111111;
+        --lu-color-surface:   #1A1A1A;
+        --lu-color-grid:      #2E2E2E;
+        --lu-color-line:      #EDEDED;
+        --lu-color-text:      #EDEDED;
+        --lu-color-secondary: #9A9A9A;
+        --lu-color-muted:     #5E5E5E;
+        --lu-color-on-fill:   #111111;
+        --lu-color-press:     rgba(237, 237, 237, 0.07);
+        --lu-color-negative:  #FF6B5E;
+        --lu-color-scrim:     rgba(0, 0, 0, 0.6);
+        --lu-color-hud:       rgba(17, 17, 17, 0.72);
+        --lu-color-hud-solid: rgba(17, 17, 17, 0.9);
+    }
+}
+
+/* ── Линия ────────────────────────────────────────────────────────────────────────── */
+
+.lu-line {
+    display:        block;
+    flex:           none;
+    background:     var(--lu-color-grid);
+    pointer-events: none;
+}
+
+.lu-line--strong { background: var(--lu-color-line); }
+.lu-line--accent { background: var(--lu-color-accent); }
+
+.lu-line--h {
+    width:  100%;
+    height: var(--lu-line);
+}
+
+.lu-line--v {
+    width:  var(--lu-line);
+    height: 100%;
+}
+
+.lu-line--h.lu-line--thick { height: var(--lu-line-thick); }
+.lu-line--v.lu-line--thick { width: var(--lu-line-thick); }
+
+/* У края родителя (родитель — position: relative). */
+.lu-line--top,
+.lu-line--bottom,
+.lu-line--left,
+.lu-line--right {
+    position: absolute;
+    z-index:  1;
+}
+
+.lu-line--top    { top: 0; left: 0; right: 0; width: auto; }
+.lu-line--bottom { bottom: 0; left: 0; right: 0; width: auto; }
+.lu-line--left   { top: 0; bottom: 0; left: 0; height: auto; }
+.lu-line--right  { top: 0; bottom: 0; right: 0; height: auto; }
+
+/* ── Сетка страницы: вертикальные линии во всю высоту ─────────────────────────────── */
+
+.lu-grid {
+    position:       fixed;
+    top:            0;
+    right:          0;
+    bottom:         0;
+    left:           0;
+    z-index:        -1;
+    pointer-events: none;
+}
+
+.lu-grid .lu-line {
+    position: absolute;
+    top:      0;
+    bottom:   0;
+    height:   auto;
+}
+
+/* ── Уголки-метки ────────────────────────────────────────────────────────────────── */
+
+.lu-corners {
+    position:       absolute;
+    top:            0;
+    right:          0;
+    bottom:         0;
+    left:           0;
+    z-index:        1;
+    pointer-events: none;
+}
+
+.lu-corners--inset {
+    margin: 5px;
+}
+
+.lu-corners > span {
+    position:     absolute;
+    width:        var(--lu-corner);
+    height:       var(--lu-corner);
+    border-color: var(--lu-color-muted);
+    border-style: solid;
+    border-width: 0;
+}
+
+.lu-corners > span:nth-child(1) { top: 0; left: 0; border-top-width: var(--lu-line); border-left-width: var(--lu-line); }
+.lu-corners > span:nth-child(2) { top: 0; right: 0; border-top-width: var(--lu-line); border-right-width: var(--lu-line); }
+.lu-corners > span:nth-child(3) { bottom: 0; right: 0; border-bottom-width: var(--lu-line); border-right-width: var(--lu-line); }
+.lu-corners > span:nth-child(4) { bottom: 0; left: 0; border-bottom-width: var(--lu-line); border-left-width: var(--lu-line); }
+
+/* Оранжевые квадратики по углам (как у крупного заголовка). */
+.lu-corners--squares > span {
+    width:      6px;
+    height:     6px;
+    border:     0;
+    background: var(--lu-color-accent);
+}
+
+/* ── Общее для нажимаемого ───────────────────────────────────────────────────────── */
+
+.lu-pressable {
+    -webkit-appearance:          none;
+    -moz-appearance:             none;
+    appearance:                  none;
+    margin:                      0;
+    border:                      0;
+    border-radius:               0;
+    background:                  none;
+    color:                       inherit;
+    font:                        inherit;
+    text-align:                  inherit;
+    text-decoration:             none;
+    cursor:                      pointer;
+    touch-action:                manipulation;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-user-select:         none;
+    user-select:                 none;
+}
+
+.lu-pressable:disabled,
+.lu-pressable[aria-disabled="true"] {
+    cursor: default;
+}
+
+.lu-pressable:focus {
+    outline: none;
+}
+
+/* Отдельными правилами: браузер, не знающий :focus-visible, отбросит только их.
+   Рамка фокуса — внутри элемента: у кнопки со срезанным углом снаружи её бы обрезало. */
+.lu-pressable:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: -4px;
+}
+
+/* ── Панель (светлая ячейка) ─────────────────────────────────────────────────────── */
+
+.lu-surface {
+    position:   relative;
+    box-sizing: border-box;
+    background: var(--lu-color-surface);
+}
+
+.lu-frame {
+    position: relative;
+}
+
+/* ── Кнопка ──────────────────────────────────────────────────────────────────────── */
+
+.lu-button {
+    position:        relative;
+    display:         inline-flex;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    min-height:      var(--lu-control);
+    padding:         0 var(--lu-pad);
+    font-family:     var(--lu-font);
+    font-size:       var(--lu-font-size-small);
+    font-weight:     500;
+    line-height:     1.2;
+    letter-spacing:  var(--lu-label-spacing);
+    text-transform:  uppercase;
+    color:           var(--lu-color-text);
+    white-space:     nowrap;
+}
+
+.lu-button--s {
+    min-height: 32px;
+    padding:    0 10px;
+}
+
+.lu-button--stretched {
+    display: flex;
+    width:   100%;
+}
+
+/* Главная кнопка: оранжевая заливка, правый верхний угол срезан. */
+.lu-button--primary,
+.lu-fab {
+    color:             var(--lu-color-on-accent);
+    clip-path:         polygon(0 0, calc(100% - var(--lu-chamfer)) 0, 100% var(--lu-chamfer), 100% 100%, 0 100%);
+}
+
+.lu-button--outline {
+    background: var(--lu-color-surface);
+}
+
+.lu-button__fill {
+    position:          absolute;
+    top:               0;
+    right:             0;
+    bottom:            0;
+    left:              0;
+    background:        var(--lu-color-accent);
+}
+
+.lu-button__content {
+    position:          relative;
+    z-index:           2;
+    display:           flex;
+    align-items:       center;
+    gap:               8px;
+    min-width:         0;
+    overflow:          hidden;
+    text-overflow:     ellipsis;
+}
+
+.lu-button--outline:active:not(:disabled):not([aria-disabled="true"]),
+.lu-button--text:active:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--lu-color-press);
+}
+
+.lu-button--primary:active:not(:disabled):not([aria-disabled="true"]) .lu-button__fill,
+.lu-fab:active:not(:disabled) .lu-button__fill {
+    opacity: 0.85;
+}
+
+.lu-button--text {
+    min-height: 0;
+    padding:    4px 0;
+}
+
+.lu-button--text .lu-button__content {
+    overflow: visible;
+}
+
+.lu-button__label {
+    position:       relative;
+    padding-bottom: 3px;
+}
+
+.lu-button:disabled:not([aria-busy]),
+.lu-button[aria-disabled="true"]:not([aria-busy]) {
+    color: var(--lu-color-muted);
+}
+
+.lu-button--primary:disabled:not([aria-busy]) .lu-button__fill,
+.lu-button--primary[aria-disabled="true"]:not([aria-busy]) .lu-button__fill {
+    background: var(--lu-color-grid);
+}
+
+.lu-button--primary:disabled:not([aria-busy]),
+.lu-button--primary[aria-disabled="true"]:not([aria-busy]) {
+    color: var(--lu-color-secondary);
+}
+
+.lu-button--loading .lu-button__content {
+    visibility: hidden;
+}
+
+.lu-button__loader {
+    position:        absolute;
+    z-index:         2;
+    top:             0;
+    right:           0;
+    bottom:          0;
+    left:            0;
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+}
+
+.lu-button--primary .lu-loader {
+    color: var(--lu-color-on-accent);
+}
+
+/* ── Кнопка-значок и квадратная кнопка действия ──────────────────────────────────── */
+
+.lu-icon-button {
+    position:        relative;
+    display:         inline-flex;
+    align-items:     center;
+    justify-content: center;
+    width:           44px;
+    height:          44px;
+    flex:            none;
+    color:           var(--lu-color-text);
+}
+
+.lu-icon-button--framed {
+    width:      36px;
+    height:     36px;
+    background: var(--lu-color-surface);
+}
+
+.lu-icon-button:active:not(:disabled):not([aria-disabled="true"]) {
+    background: var(--lu-color-press);
+}
+
+.lu-icon-button:disabled,
+.lu-icon-button[aria-disabled="true"] {
+    color: var(--lu-color-muted);
+}
+
+.lu-fab {
+    width:      44px;
+    height:     44px;
+    min-height: 0;
+    padding:    0;
+}
+
+/* ── Значки ──────────────────────────────────────────────────────────────────────── */
+
+.lu-icon {
+    display:         block;
+    flex:            none;
+    fill:            none;
+    stroke:          currentColor;
+    stroke-width:    1.5;
+    stroke-linecap:  square;
+    stroke-linejoin: miter;
+}
+
+/* ── Список ──────────────────────────────────────────────────────────────────────── */
+
+.lu-list {
+    position: relative;
+    margin:   0;
+    padding:  0;
+}
+
+.lu-list > .lu-line--top {
+    z-index: 2;
+}
+
+.lu-item {
+    position:     relative;
+    display:      flex;
+    align-items:  center;
+    gap:          12px;
+    box-sizing:   border-box;
+    width:        100%;
+    min-height:   var(--lu-row);
+    padding:      10px var(--lu-pad);
+    font-family:  var(--lu-font);
+    font-size:    var(--lu-font-size);
+    line-height:  var(--lu-line-height);
+    color:        var(--lu-color-text);
+}
+
+button.lu-item,
+a.lu-item {
+    text-align: left;
+}
+
+.lu-item--pressable:active:not([aria-disabled="true"]) {
+    background: var(--lu-color-press);
+}
+
+.lu-item--disabled {
+    color: var(--lu-color-muted);
+}
+
+.lu-item__before {
+    display:     flex;
+    flex:        none;
+    align-items: center;
+}
+
+.lu-item__body {
+    display:        flex;
+    flex:           1 1 auto;
+    flex-direction: column;
+    min-width:      0;
+}
+
+.lu-item__title,
+.lu-item__subtitle {
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+.lu-item--multiline .lu-item__title,
+.lu-item--multiline .lu-item__subtitle {
+    white-space:   normal;
+    overflow-wrap: anywhere;
+    word-break:    break-word;
+}
+
+.lu-item__subtitle {
+    font-size: var(--lu-font-size-small);
+    color:     var(--lu-color-secondary);
+}
+
+.lu-item__after {
+    flex:        none;
+    font-size:   var(--lu-font-size-small);
+    color:       var(--lu-color-secondary);
+    white-space: nowrap;
+}
+
+.lu-item__chevron {
+    margin-right: -4px;
+}
+
+.lu-item--active {
+    background: var(--lu-color-surface);
+}
+
+.lu-item--active .lu-item__title {
+    font-weight: 500;
+}
+
+/* Группа строк (ListGroup): строка-заголовок с числом и стрелкой, под ней — строки группы со сдвигом
+   и линией слева. */
+.lu-list-group {
+    position: relative;
+}
+
+.lu-list-group__chevron {
+    margin-right: -4px;
+    transition:   transform var(--lu-move) var(--lu-ease);
+}
+
+.lu-list-group--open > .lu-list-group__head .lu-list-group__chevron {
+    transform: rotate(180deg);
+}
+
+.lu-list-group__items {
+    position: relative;
+}
+
+.lu-list-group__items > .lu-item,
+.lu-list-group__items > .lu-cell,
+.lu-list-group__items > .lu-list-group > .lu-list-group__head {
+    padding-left: calc(var(--lu-pad) + 20px);
+}
+
+.lu-list-group__guide {
+    position:       absolute;
+    top:            0;
+    bottom:         0;
+    left:           calc(var(--lu-pad) + 6px);
+    pointer-events: none;
+}
+
+/* Группа в группе: строки ещё на шаг правее. */
+.lu-list-group__items .lu-list-group__items > .lu-item {
+    padding-left: calc(var(--lu-pad) + 40px);
+}
+
+.lu-list-group__items .lu-list-group__items > .lu-list-group__guide {
+    left: calc(var(--lu-pad) + 26px);
+}
+
+.lu-list-header {
+    position:       relative;
+    display:        flex;
+    align-items:    center;
+    gap:            8px;
+    box-sizing:     border-box;
+    padding:        20px var(--lu-pad) 8px;
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    line-height:    var(--lu-line-height);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+/* Метка выбранной строки — оранжевая вертикальная линия слева; при смене строки переезжает на новую. */
+.lu-list__marker {
+    position:   absolute;
+    z-index:    2;
+    top:        0;
+    left:       0;
+    width:      var(--lu-line-thick);
+    transition: transform var(--lu-move) var(--lu-ease), height var(--lu-move) var(--lu-ease);
+    pointer-events: none;
+}
+
+.lu-list__marker .lu-line {
+    height: 100%;
+    width:  100%;
+}
+
+/* ── Квадратик-маркер и заголовок раздела ────────────────────────────────────────── */
+
+.lu-bullet {
+    display:    inline-block;
+    flex:       none;
+    width:      5px;
+    height:     5px;
+    background: currentColor;
+}
+
+.lu-bullet--accent {
+    background: var(--lu-color-accent);
+}
+
+.lu-heading {
+    display:        flex;
+    flex-direction: column;
+    gap:            4px;
+    font-family:    var(--lu-font);
+}
+
+.lu-heading__title {
+    display:     flex;
+    align-items: center;
+    gap:         8px;
+    margin:      0;
+    font-size:   var(--lu-font-size-title);
+    font-weight: 400;
+    line-height: 1.3;
+    color:       var(--lu-color-text);
+}
+
+.lu-heading__subtitle {
+    padding-left: 13px;
+    font-size:    var(--lu-font-size-small);
+    line-height:  var(--lu-line-height);
+    color:        var(--lu-color-secondary);
+}
+
+/* ── Крупный заголовок ───────────────────────────────────────────────────────────── */
+
+.lu-display {
+    position:       relative;
+    margin:         0;
+    font-family:    var(--lu-font-display);
+    font-weight:    600;
+    line-height:    0.95;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    color:          var(--lu-color-text);
+}
+
+/* ── Подпись ЗАГЛАВНЫМИ ──────────────────────────────────────────────────────────── */
+
+.lu-label {
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    line-height:    var(--lu-line-height);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+/* ── Переключатель ───────────────────────────────────────────────────────────────── */
+
+.lu-segmented {
+    position:       relative;
+    display:        flex;
+    background:     var(--lu-color-surface);
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+}
+
+.lu-segmented__fill {
+    position:   absolute;
+    top:        0;
+    bottom:     0;
+    left:       0;
+    background: var(--lu-color-line);
+    transition: transform var(--lu-move) var(--lu-ease);
+}
+
+.lu-segmented__option {
+    position:        relative;
+    z-index:         2;
+    display:         flex;
+    flex:            1 1 0;
+    align-items:     center;
+    justify-content: center;
+    min-width:       0;
+    min-height:      var(--lu-control);
+    padding:         0 8px;
+    overflow:        hidden;
+    text-align:      center;
+    text-overflow:   ellipsis;
+    white-space:     nowrap;
+    color:           var(--lu-color-text);
+    transition:      color var(--lu-move) var(--lu-ease);
+}
+
+.lu-segmented__option[aria-checked="true"] {
+    color: var(--lu-color-on-fill);
+}
+
+.lu-segmented__option:active:not([aria-checked="true"]) {
+    background: var(--lu-color-press);
+}
+
+/* ── Заметка ─────────────────────────────────────────────────────────────────────── */
+
+.lu-note {
+    position:    relative;
+    padding:     2px 0 2px 14px;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+}
+
+.lu-note--warning .lu-line {
+    background: var(--lu-color-accent);
+}
+
+.lu-note--error .lu-line {
+    background: var(--lu-color-negative);
+}
+
+/* ── Загрузка: отрезок ездит туда-обратно по линии ───────────────────────────────── */
+
+.lu-loader {
+    position:       relative;
+    display:        inline-block;
+    width:          48px;
+    height:         var(--lu-line-thick);
+    overflow:       hidden;
+    background:     var(--lu-color-grid);
+    color:          var(--lu-color-accent);
+    vertical-align: middle;
+}
+
+.lu-loader--l {
+    width: 96px;
+}
+
+/* ── Заполненность ───────────────────────────────────────────────────────────────── */
+
+.lu-meter {
+    position:   relative;
+    display:    block;
+    width:      100%;
+    height:     var(--lu-line-thick);
+    background: var(--lu-color-grid);
+    color:      var(--lu-color-text);
+}
+
+.lu-meter--accent {
+    color: var(--lu-color-accent);
+}
+
+.lu-meter__fill {
+    position:   absolute;
+    top:        0;
+    left:       0;
+    height:     100%;
+    background: currentColor;
+    transition: width 400ms cubic-bezier(0.6, 0, 0.4, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lu-meter__fill {
+        transition: none;
+    }
+}
+
+.lu-loader::before {
+    content:    '';
+    position:   absolute;
+    top:        0;
+    left:       0;
+    width:      40%;
+    height:     100%;
+    background: currentColor;
+    animation:  lu-loader 900ms cubic-bezier(0.6, 0, 0.4, 1) infinite alternate;
+}
+
+@keyframes lu-loader {
+    from { transform: translateX(-100%); }
+    to   { transform: translateX(250%); }
+}
+
+/* ── Заглушка экрана ─────────────────────────────────────────────────────────────── */
+
+.lu-placeholder {
+    display:         flex;
+    flex-direction:  column;
+    align-items:     center;
+    justify-content: center;
+    gap:             20px;
+    box-sizing:      border-box;
+    padding:         48px var(--lu-pad);
+    font-family:     var(--lu-font);
+    font-size:       var(--lu-font-size);
+    line-height:     var(--lu-line-height);
+    text-align:      center;
+    color:           var(--lu-color-secondary);
+}
+
+.lu-placeholder--stretched {
+    min-height: 60vh;
+}
+
+/* ── Текст ───────────────────────────────────────────────────────────────────────── */
+
+.lu-title,
+.lu-text,
+.lu-caption {
+    margin:      0;
+    font-family: var(--lu-font);
+    color:       var(--lu-color-text);
+}
+
+.lu-title {
+    font-size:   var(--lu-font-size-title);
+    font-weight: 500;
+    line-height: 1.3;
+}
+
+.lu-title--1 {
+    font-family:    var(--lu-font-display);
+    font-size:      32px;
+    font-weight:    600;
+    text-transform: uppercase;
+}
+
+.lu-title--3 {
+    font-size: var(--lu-font-size);
+}
+
+.lu-text {
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+}
+
+.lu-caption {
+    font-size:   var(--lu-font-size-small);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-secondary);
+}
+
+/* ── Верхняя панель ──────────────────────────────────────────────────────────────── */
+
+.lu-topbar {
+    position:    relative;
+    display:     flex;
+    align-items: stretch;
+    box-sizing:  border-box;
+    min-height:  52px;
+    font-family: var(--lu-font);
+    color:       var(--lu-color-text);
+    background:  var(--lu-color-bg);
+}
+
+.lu-topbar__before,
+.lu-topbar__after {
+    position:    relative;
+    display:     flex;
+    flex:        none;
+    align-items: center;
+    padding:     0 4px;
+}
+
+.lu-topbar__title {
+    display:       flex;
+    flex:          1 1 auto;
+    align-items:   center;
+    min-width:     0;
+    padding:       0 var(--lu-pad);
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+    font-size:     var(--lu-font-size-title);
+    font-weight:   500;
+}
+
+/* ── Окошко под кнопкой ──────────────────────────────────────────────────────────── */
+
+.lu-popover-anchor {
+    position: relative;
+    display:  inline-block;
+}
+
+.lu-popover {
+    position:   absolute;
+    z-index:    50;
+    top:        calc(100% + 8px);
+    left:       0;
+    box-sizing: border-box;
+    padding:    12px;
+    background: var(--lu-color-surface);
+}
+
+.lu-popover--end {
+    left:  auto;
+    right: 0;
+}
+
+/* ── Календарь ───────────────────────────────────────────────────────────────────── */
+
+.lu-calendar {
+    width:       296px;
+    max-width:   calc(100vw - 48px);
+    font-family: var(--lu-font);
+    color:       var(--lu-color-text);
+}
+
+.lu-calendar__head {
+    display:         flex;
+    align-items:     center;
+    justify-content: space-between;
+    gap:             8px;
+    margin-bottom:   10px;
+}
+
+.lu-calendar__title {
+    font-size:      var(--lu-font-size);
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+}
+
+.lu-calendar__grid {
+    position:              relative;
+    display:               grid;
+    grid-template-columns: repeat(7, 1fr);
+}
+
+.lu-calendar__weekday {
+    padding:        4px 0 6px;
+    text-align:     center;
+    font-size:      10px;
+    letter-spacing: var(--lu-label-spacing);
+    color:          var(--lu-color-secondary);
+}
+
+.lu-calendar__day {
+    position:   relative;
+    height:     38px;
+    text-align: center;
+    font-size:  var(--lu-font-size);
+    color:      var(--lu-color-text);
+}
+
+.lu-calendar__day--other {
+    color: var(--lu-color-muted);
+}
+
+.lu-calendar__day:disabled {
+    color: var(--lu-color-grid);
+}
+
+.lu-calendar__day:active:not(:disabled) {
+    background: var(--lu-color-press);
+}
+
+.lu-calendar__day--today {
+    text-decoration:           underline;
+    text-decoration-color:     var(--lu-color-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset:     3px;
+}
+
+.lu-calendar__day--selected {
+    background: var(--lu-color-line);
+    color:      var(--lu-color-on-fill);
+}
+
+/* ── Поле формы, ввод, ссылка, заглушка ──────────────────────────────────────────── */
+
+.lu-field {
+    display:        flex;
+    flex-direction: column;
+    gap:            8px;
+}
+
+.lu-field__label {
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-field__caption {
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-secondary);
+}
+
+.lu-input {
+    position: relative;
+    display:  block;
+}
+
+/* 16px: при меньшем шрифте iOS увеличивает страницу, когда поле получает фокус. */
+.lu-input__control {
+    -webkit-appearance: none;
+    -moz-appearance:         none;
+         appearance:         none;
+    box-sizing:         border-box;
+    width:              100%;
+    margin:             0;
+    padding:            8px 0;
+    border:             0;
+    border-radius:      0;
+    outline:            none;
+    background:         transparent;
+    font-family:        var(--lu-font);
+    font-size:          var(--lu-input-font-size);
+    color:              var(--lu-color-text);
+}
+
+.lu-input__control::placeholder {
+    color: var(--lu-color-muted);
+}
+
+.lu-textarea__control {
+    display:     block;
+    resize:      none;
+    line-height: 1.4;
+}
+
+/* Ключи и коды: моноширинно и мельче, но не меньше 16px на телефоне (иначе iOS увеличит страницу). */
+.lu-textarea--mono .lu-textarea__control {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    word-break:  break-all;
+}
+
+.lu-link {
+    color:                     var(--lu-color-text);
+    text-decoration:           underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset:     3px;
+    cursor:                    pointer;
+}
+
+.lu-link__icon {
+    display:        inline-block;
+    margin-left:    3px;
+    vertical-align: -2px;
+}
+
+.lu-skeleton {
+    display:    block;
+    background: var(--lu-color-grid);
+    opacity:    0.5;
+}
+
+/* ── Выбор из списка ─────────────────────────────────────────────────────────────── */
+
+.lu-select {
+    position: relative;
+}
+
+.lu-select__trigger {
+    position:    relative;
+    display:     flex;
+    align-items: center;
+    gap:         8px;
+    box-sizing:  border-box;
+    width:       100%;
+    min-height:  var(--lu-control);
+    padding:     0 12px;
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    text-align:  left;
+    color:       var(--lu-color-text);
+}
+
+.lu-select__trigger:disabled {
+    color: var(--lu-color-muted);
+}
+
+.lu-select__value {
+    flex:          1 1 auto;
+    min-width:     0;
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+.lu-select__value--placeholder {
+    color: var(--lu-color-muted);
+}
+
+.lu-select__chevron {
+    flex: none;
+}
+
+.lu-select__clear {
+    position:        absolute;
+    z-index:         2;
+    top:             0;
+    right:           0;
+    bottom:          0;
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    width:           var(--lu-control);
+    color:           var(--lu-color-text);
+}
+
+.lu-select__dropdown {
+    position:   absolute;
+    z-index:    50;
+    top:        calc(100% + 4px);
+    left:       0;
+    right:      0;
+    background: var(--lu-color-surface);
+}
+
+.lu-select__search {
+    padding: 4px 12px 8px;
+}
+
+.lu-select__list {
+    max-height:                 264px;
+    overflow-y:                 auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior:        contain;
+}
+
+.lu-select__option {
+    padding:     10px 12px;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: 1.35;
+    color:       var(--lu-color-text);
+    cursor:      pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.lu-select__option--active {
+    background: var(--lu-color-press);
+}
+
+.lu-select__option {
+    position: relative;
+}
+
+/* Выбранный вариант — оранжевая линия слева. */
+.lu-select__option--selected {
+    font-weight: 500;
+}
+
+.lu-select__option--selected::before {
+    content:    '';
+    position:   absolute;
+    top:        0;
+    bottom:     0;
+    left:       0;
+    width:      var(--lu-line-thick);
+    background: var(--lu-color-accent);
+}
+
+.lu-select__empty {
+    padding:     12px;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    color:       var(--lu-color-secondary);
+}
+
+/* ── Потянуть, чтобы обновить ────────────────────────────────────────────────────── */
+
+.lu-ptr {
+    position: relative;
+}
+
+.lu-ptr__pull {
+    position:       absolute;
+    z-index:        5;
+    top:            0;
+    left:           0;
+    height:         var(--lu-line-thick);
+    background:     var(--lu-color-accent);
+    pointer-events: none;
+}
+
+/* Поверх содержимого, а не над ним, — содержимое не сдвигается. */
+.lu-ptr__loading {
+    position:        absolute;
+    z-index:         5;
+    top:             8px;
+    left:            0;
+    right:           0;
+    display:         flex;
+    justify-content: center;
+    pointer-events:  none;
+}
+
+/* ── «Уменьшить движение» в системе: без переездов ───────────────────────────────── */
+
+/* ── Переключатель ────────────────────────────────────────────────────────────────── */
+
+.lu-switch {
+    position:           relative;
+    display:            inline-block;
+    flex:               none;
+    width:              44px;
+    height:             24px;
+    margin:             0;
+    padding:            0;
+    border:             var(--lu-line) solid var(--lu-color-line);
+    border-radius:      0;
+    background:         var(--lu-color-surface);
+    cursor:             pointer;
+    -webkit-appearance: none;
+    -moz-appearance:         none;
+         appearance:         none;
+    transition:         background-color var(--lu-move) var(--lu-ease), border-color var(--lu-move) var(--lu-ease);
+}
+
+.lu-switch__knob {
+    position:           absolute;
+    top:                3px;
+    left:               3px;
+    width:              16px;
+    height:             16px;
+    background:         var(--lu-color-line);
+    transition:         transform var(--lu-move) var(--lu-ease), background-color var(--lu-move) var(--lu-ease);
+}
+
+.lu-switch--on {
+    border-color: var(--lu-color-accent);
+    background:   var(--lu-color-accent);
+}
+
+.lu-switch--on .lu-switch__knob {
+    transform:         translateX(20px);
+    background:        var(--lu-color-on-accent);
+}
+
+.lu-switch:disabled {
+    opacity: 0.4;
+    cursor:  default;
+}
+
+.lu-switch:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lu-switch,
+    .lu-switch__knob,
+    .lu-list__marker,
+    .lu-segmented__fill,
+    .lu-segmented__option {
+        transition:         none;
+    }
+}
+
+/* ── Метка-признак ───────────────────────────────────────────────────────────────── */
+
+.lu-tag {
+    display:        inline-block;
+    box-sizing:     border-box;
+    padding:        1px 6px;
+    border:         var(--lu-line) solid var(--lu-color-grid);
+    font-family:    var(--lu-font);
+    font-size:      10px;
+    line-height:    16px;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    white-space:    nowrap;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-tag--strong {
+    border-color: var(--lu-color-line);
+    color:        var(--lu-color-text);
+}
+
+.lu-tag--accent {
+    border-color: var(--lu-color-accent);
+    background:   var(--lu-color-accent);
+    color:        var(--lu-color-on-accent);
+}
+
+/* ── Число с кнопками ────────────────────────────────────────────────────────────── */
+
+.lu-stepper {
+    display:     inline-flex;
+    align-items: stretch;
+    height:      36px;
+    border:      var(--lu-line) solid var(--lu-color-line);
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+}
+
+.lu-stepper__button {
+    display:            flex;
+    align-items:        center;
+    justify-content:    center;
+    width:              36px;
+    margin:             0;
+    padding:            0;
+    border:             0;
+    border-radius:      0;
+    background:         transparent;
+    color:              var(--lu-color-text);
+    cursor:             pointer;
+    -webkit-appearance: none;
+    -moz-appearance:         none;
+         appearance:         none;
+}
+
+.lu-stepper__button svg {
+    fill:            none;
+    stroke:          currentColor;
+    stroke-width:    1.5;
+    stroke-linecap:  square;
+}
+
+.lu-stepper__button:active:not(:disabled) {
+    background: var(--lu-color-press);
+}
+
+.lu-stepper__button:disabled {
+    color:  var(--lu-color-muted);
+    cursor: default;
+}
+
+.lu-stepper__value {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    min-width:       44px;
+    padding:         0 4px;
+    border-left:     var(--lu-line) solid var(--lu-color-grid);
+    border-right:    var(--lu-line) solid var(--lu-color-grid);
+    font-size:       15px;
+    font-variant-numeric: tabular-nums;
+    color:           var(--lu-color-text);
+    outline:         none;
+}
+
+.lu-stepper__value:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: -2px;
+}
+
+.lu-stepper--disabled {
+    opacity: 0.4;
+}
+
+/* ── Экран: замкнутая рамка из линий ─────────────────────────────────────────────── */
+
+/*
+ * Отступ от краёв экрана — --lu-gutter, плюс системные зоны iPhone (env(safe-area-inset-*)).
+ * min-height в vh: единиц dvh/svh в части браузеров из списка нет.
+ */
+.lu-page {
+    display:        flex;
+    box-sizing:     border-box;
+    min-height:     100vh;
+    padding-top:    var(--lu-gutter);
+    padding-right:  var(--lu-gutter);
+    padding-bottom: var(--lu-gutter);
+    padding-left:   var(--lu-gutter);
+    padding-top:    calc(env(safe-area-inset-top) + var(--lu-gutter));
+    padding-right:  calc(env(safe-area-inset-right) + var(--lu-gutter));
+    padding-bottom: calc(env(safe-area-inset-bottom) + var(--lu-gutter));
+    padding-left:   calc(env(safe-area-inset-left) + var(--lu-gutter));
+}
+
+/* Колонка экрана: шапка и рамка содержимого через отступ, по центру на широком экране. */
+.lu-page__column {
+    display:            flex;
+    flex-direction:     column;
+    flex:               0 1 auto;
+    align-self:         flex-start;
+    gap:                var(--lu-gutter);
+    width:              100%;
+    max-width:          var(--lu-page-width, 640px);
+    margin:             0 auto;
+    min-width:          0;
+}
+
+.lu-page__header,
+.lu-page__bar {
+    position: relative;
+}
+
+/* Нижнюю линию шапки рисует сама TopBar. */
+.lu-page__header > .lu-topbar {
+    background: transparent;
+}
+
+/*
+ * Закреплённая шапка (Page sticky): шапка и bar стоят вверху экрана, ниже системных зон. Фон под ними
+ * сплошной — от верха экрана до первого блока и до боковых краёв: содержимое уходит под шапку,
+ * не просвечивая ни в вырезе (Dynamic Island), ни в отступе над первым блоком.
+ */
+.lu-page__top {
+    position:           sticky;
+    top:                var(--lu-gutter);
+    top:                calc(env(safe-area-inset-top) + var(--lu-gutter));
+    z-index:            30;
+    display:            flex;
+    flex-direction:     column;
+    gap:                var(--lu-gutter);
+}
+
+.lu-page__top::before {
+    content:    '';
+    position:   absolute;
+    z-index:    -1;
+    top:        calc(-1 * var(--lu-gutter));
+    right:      calc(-1 * var(--lu-gutter));
+    bottom:     calc(-1 * var(--lu-gutter));
+    left:       calc(-1 * var(--lu-gutter));
+    top:        calc(-1 * (env(safe-area-inset-top) + var(--lu-gutter)));
+    right:      calc(-1 * (env(safe-area-inset-right) + var(--lu-gutter)));
+    left:       calc(-1 * (env(safe-area-inset-left) + var(--lu-gutter)));
+    background: var(--lu-color-bg);
+}
+
+.lu-page--plain .lu-page__top {
+    top: var(--lu-gutter);
+}
+
+.lu-page--plain .lu-page__top::before {
+    top:   calc(-1 * var(--lu-gutter));
+    right: calc(-1 * var(--lu-gutter));
+    left:  calc(-1 * var(--lu-gutter));
+}
+
+/* Блок: рамка облегает содержимое, не растягивается до низа экрана. */
+.lu-block {
+    position:           relative;
+    display:            flex;
+    flex-direction:     column;
+    min-width:          0;
+}
+
+/* Содержимое — ячейки во всю ширину рамки (Cell), без полей и промежутков: соседние ячейки
+   делят одну линию. */
+.lu-block__body {
+    display:            flex;
+    flex-direction:     column;
+    min-width:          0;
+}
+
+/* Последняя ячейка — без своей линии снизу: её место занимает линия рамки. */
+.lu-block__body > .lu-cell:last-child > .lu-line--bottom {
+    display: none;
+}
+
+.lu-block--centered .lu-block__body {
+    align-items:       center;
+    padding:           32px 0;
+}
+
+/* ── Ячейка сетки экрана ─────────────────────────────────────────────────────────── */
+
+.lu-cell {
+    position:           relative;
+    display:            flex;
+    flex-direction:     column;
+    gap:                14px;
+    box-sizing:         border-box;
+    padding:            var(--lu-pad);
+    min-width:          0;
+}
+
+.lu-cell--surface {
+    background: var(--lu-color-surface);
+}
+
+.lu-cell--flush {
+    gap:     0;
+    padding: 0;
+}
+
+.lu-cell--flush > .lu-cell__head {
+    padding: var(--lu-pad) var(--lu-pad) 14px;
+}
+
+/* Заголовок раздела — как подпись поля формы (.lu-field__label): один вид на всех экранах. */
+.lu-cell__head {
+    display:         flex;
+    align-items:     flex-start;
+    justify-content: space-between;
+    gap:             12px;
+}
+
+.lu-cell__heading {
+    display:            flex;
+    flex-direction:     column;
+    gap:                4px;
+    min-width:          0;
+}
+
+.lu-cell__aside {
+    display:     flex;
+    flex:        none;
+    align-items: center;
+    gap:         6px;
+}
+
+.lu-cell__title {
+    margin:         0;
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    font-weight:    500;
+    line-height:    var(--lu-line-height);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-text);
+}
+
+.lu-cell__subtitle {
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-muted);
+}
+
+/* Длинное слово без пробелов (адрес страницы, ключ) переносится по символам, а не выходит
+   за рамку. */
+.lu-cell__title,
+.lu-cell__subtitle {
+    overflow-wrap: anywhere;
+    min-width:     0;
+}
+
+/* Квадратная кнопка в шапке: центр значка там же, где у обычных кнопок-значков (44px),
+   поэтому отступы от линий шапки одинаковые. */
+.lu-topbar .lu-icon-button--framed {
+    margin: 0 4px;
+}
+
+/* ── Поле-значение ───────────────────────────────────────────────────────────────── */
+
+.lu-value {
+    display:     flex;
+    align-items: center;
+    gap:         8px;
+    min-width:   0;
+}
+
+.lu-value__main {
+    display:            flex;
+    flex-direction:     column;
+    flex:               1 1 auto;
+    gap:                4px;
+    min-width:          0;
+}
+
+/* 16px — как у поля ввода: значение и его редактирование одного размера, ничего не прыгает. */
+.lu-value__text {
+    font-family:          var(--lu-font);
+    font-size:            16px;
+    line-height:          1.4;
+    font-variant-numeric: tabular-nums;
+    color:                var(--lu-color-text);
+    overflow-wrap:        anywhere;
+}
+
+/* Кнопки-значки прижаты к правому краю: центр значка там же, где у кнопок шапки. */
+.lu-value__actions {
+    display:      flex;
+    flex:         none;
+    margin-right: -10px;
+}
+
+/* ── Кнопка в ожидании (loadingLabel) ────────────────────────────────────────────── */
+
+/* Ожидание видно сразу: кнопка гаснет (нажать её нельзя), подпись остаётся читаемой,
+   а по нижнему краю во всю ширину бежит отрезок цвета акцента. */
+.lu-button--waiting {
+    cursor: default;
+    color:  var(--lu-color-text);
+}
+
+.lu-button--primary.lu-button--waiting {
+    color: var(--lu-color-text);
+}
+
+.lu-button--primary.lu-button--waiting .lu-button__fill {
+    background: var(--lu-color-grid);
+}
+
+.lu-button--waiting .lu-button__loader .lu-loader,
+.lu-button--primary.lu-button--waiting .lu-loader {
+    height:     3px;
+    background: transparent;
+    color:      var(--lu-color-accent);
+}
+
+.lu-button--waiting .lu-button__loader {
+    top:       auto;
+    right:     0;
+    bottom:    0;
+    left:      0;
+    transform: none;
+}
+
+.lu-button--waiting .lu-button__loader .lu-loader {
+    display: block;
+    width:   100%;
+}
+
+/* ── Эмблема ─────────────────────────────────────────────────────────────────────── */
+
+.lu-emblem {
+    position:        relative;
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    color:           var(--lu-color-text);
+}
+
+.lu-emblem__corners {
+    position: absolute;
+    top:      0;
+    right:    0;
+    bottom:   0;
+    left:     0;
+    /* Движение (дыхание, пульс, нажатие, дрожь) задаёт Emblem.tsx — одно непрерывное. */
+    will-change: transform;
+}
+
+.lu-emblem__corner {
+    position:     absolute;
+    width:        22%;
+    height:       22%;
+    border-color: var(--lu-color-line);
+    border-style: solid;
+    border-width: 0;
+    transition:         border-color 480ms ease-in-out;
+}
+
+.lu-emblem__corner--tl { top: 0; left: 0; border-top-width: var(--lu-line-thick); border-left-width: var(--lu-line-thick); }
+.lu-emblem__corner--tr { top: 0; right: 0; border-top-width: var(--lu-line-thick); border-right-width: var(--lu-line-thick); }
+.lu-emblem__corner--br { bottom: 0; right: 0; border-bottom-width: var(--lu-line-thick); border-right-width: var(--lu-line-thick); }
+.lu-emblem__corner--bl { bottom: 0; left: 0; border-bottom-width: var(--lu-line-thick); border-left-width: var(--lu-line-thick); }
+
+/* Ждём подтверждения: уголки оранжевые. */
+.lu-emblem--busy .lu-emblem__corner {
+    border-color: var(--lu-color-accent);
+}
+
+/* Эмблема-кнопка: без рамки и фона браузера; нажатие сжимает уголки. */
+.lu-emblem--button {
+    margin:             0;
+    padding:            0;
+    border:             0;
+    border-radius:      0;
+    background:         transparent;
+    cursor:             pointer;
+    -webkit-appearance: none;
+    -moz-appearance:         none;
+         appearance:         none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.lu-emblem--button:disabled {
+    cursor: default;
+}
+
+.lu-emblem--button:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: 6px;
+}
+
+/* Не вышло (отмена, ошибка): уголки отрицательным цветом. */
+.lu-emblem--error .lu-emblem__corner {
+    border-color: var(--lu-color-negative);
+}
+
+/* ════════════════════════════════════════════════════════════════════════════════════
+ * Компьютер и игра: мышь и клавиатура, плотность, таблица, прогресс, диалог, уведомления,
+ * сетка вариантов, ползунок, игровой слой (HUD).
+ * ════════════════════════════════════════════════════════════════════════════════════ */
+
+/* ── Плотность «компьютер» (applyDensity('desktop')): размеры под 1080p ─────────────── */
+
+[data-lu-density="desktop"] {
+    --lu-gutter:          16px;
+    --lu-pad:             12px;
+    --lu-row:             36px;
+    --lu-control:         32px;
+    --lu-input-font-size: 13px; /* на компьютере страница при вводе не увеличивается */
+}
+
+/* 1440p и больше: всё крупнее. */
+@media (min-height: 1300px), (min-width: 2200px) {
+    [data-lu-density="desktop"] {
+        --lu-font-size:       15px;
+        --lu-font-size-small: 12px;
+        --lu-font-size-title: 17px;
+        --lu-gutter:          20px;
+        --lu-pad:             14px;
+        --lu-row:             42px;
+        --lu-control:         38px;
+        --lu-input-font-size: 15px;
+    }
+}
+
+/* Маленькое окно (окно игры, 720p): мельче. */
+@media (max-height: 800px) {
+    [data-lu-density="desktop"] {
+        --lu-font-size:       12px;
+        --lu-font-size-small: 10px;
+        --lu-font-size-title: 13px;
+        --lu-gutter:          10px;
+        --lu-pad:             10px;
+        --lu-row:             30px;
+        --lu-control:         28px;
+        --lu-input-font-size: 12px;
+    }
+}
+
+[data-lu-density="desktop"] .lu-icon-button,
+[data-lu-density="desktop"] .lu-fab {
+    width:  var(--lu-control);
+    height: var(--lu-control);
+}
+
+[data-lu-density="desktop"] .lu-button--s {
+    min-height: calc(var(--lu-control) - 6px);
+}
+
+/* Экран без системных зон телефона (Page safeArea={false}). */
+.lu-page--plain {
+    padding-top:    var(--lu-gutter);
+    padding-right:  var(--lu-gutter);
+    padding-bottom: var(--lu-gutter);
+    padding-left:   var(--lu-gutter);
+}
+
+/* ── Наведение мышью ─────────────────────────────────────────────────────────────────
+ * Два одинаковых набора: по возможностям устройства (hover: hover) и по плотности «компьютер»
+ * (страница вне экрана — CefUE — может не знать про мышь). На телефоне наведения нет: после
+ * касания подсветка не «залипает». */
+
+@media (hover: hover) {
+    .lu-button--outline:hover:not(:disabled):not([aria-disabled="true"]),
+    .lu-button--text:hover:not(:disabled):not([aria-disabled="true"]),
+    .lu-icon-button:hover:not(:disabled):not([aria-disabled="true"]),
+    .lu-item--pressable:hover:not([aria-disabled="true"]),
+    .lu-segmented__option:hover:not([aria-checked="true"]),
+    .lu-select__trigger:hover:not(:disabled),
+    .lu-select__option:hover,
+    .lu-calendar__day:hover:not(:disabled),
+    .lu-stepper__button:hover:not(:disabled),
+    .lu-table__row:hover,
+    .lu-table__sort:hover,
+    .lu-choice:hover:not(:disabled):not(.lu-choice--on),
+    .lu-toast__close:hover {
+        background: var(--lu-color-press);
+    }
+
+    .lu-button--primary:hover:not(:disabled):not([aria-disabled="true"]) .lu-button__fill,
+    .lu-fab:hover:not(:disabled) .lu-button__fill {
+        opacity: 0.88;
+    }
+
+    .lu-switch:hover:not(:disabled) {
+        border-color: var(--lu-color-accent);
+    }
+
+    .lu-link:hover {
+        color: var(--lu-color-accent);
+    }
+}
+
+[data-lu-density="desktop"] .lu-button--outline:hover:not(:disabled):not([aria-disabled="true"]),
+[data-lu-density="desktop"] .lu-button--text:hover:not(:disabled):not([aria-disabled="true"]),
+[data-lu-density="desktop"] .lu-icon-button:hover:not(:disabled):not([aria-disabled="true"]),
+[data-lu-density="desktop"] .lu-item--pressable:hover:not([aria-disabled="true"]),
+[data-lu-density="desktop"] .lu-segmented__option:hover:not([aria-checked="true"]),
+[data-lu-density="desktop"] .lu-select__trigger:hover:not(:disabled),
+[data-lu-density="desktop"] .lu-select__option:hover,
+[data-lu-density="desktop"] .lu-calendar__day:hover:not(:disabled),
+[data-lu-density="desktop"] .lu-stepper__button:hover:not(:disabled),
+[data-lu-density="desktop"] .lu-table__row:hover,
+[data-lu-density="desktop"] .lu-table__sort:hover,
+[data-lu-density="desktop"] .lu-choice:hover:not(:disabled):not(.lu-choice--on),
+[data-lu-density="desktop"] .lu-toast__close:hover {
+    background: var(--lu-color-press);
+}
+
+[data-lu-density="desktop"] .lu-button--primary:hover:not(:disabled):not([aria-disabled="true"]) .lu-button__fill,
+[data-lu-density="desktop"] .lu-fab:hover:not(:disabled) .lu-button__fill {
+    opacity: 0.88;
+}
+
+[data-lu-density="desktop"] .lu-switch:hover:not(:disabled) {
+    border-color: var(--lu-color-accent);
+}
+
+[data-lu-density="desktop"] .lu-link:hover {
+    color: var(--lu-color-accent);
+}
+
+/* Поле ввода в фокусе — линия снизу оранжевая. */
+.lu-input:focus-within > .lu-line {
+    background: var(--lu-color-accent);
+}
+
+.lu-link:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: 2px;
+}
+
+/* ── Таблица ─────────────────────────────────────────────────────────────────────── */
+
+.lu-table {
+    position:    relative;
+    display:     flex;
+    flex-direction: column;
+    min-width:   0;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+}
+
+.lu-table__head,
+.lu-table__row {
+    position: relative;
+    display:  grid;
+}
+
+.lu-table__th {
+    display:        flex;
+    align-items:    center;
+    min-width:      0;
+    min-height:     var(--lu-row);
+    padding:        0 var(--lu-pad);
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+    white-space:    nowrap;
+}
+
+.lu-table__th--sorted {
+    color: var(--lu-color-text);
+}
+
+/* Кнопка сортировки занимает весь заголовок столбца. */
+.lu-table__sort {
+    display:        flex;
+    align-items:    center;
+    gap:            6px;
+    align-self:     stretch;
+    min-width:      0;
+    margin:         0 calc(-1 * var(--lu-pad));
+    padding:        0 var(--lu-pad);
+    letter-spacing: inherit;
+    text-transform: inherit;
+    flex:           1 1 auto;
+}
+
+.lu-table__cell--end .lu-table__sort {
+    justify-content: flex-end;
+}
+
+.lu-table__title {
+    overflow:      hidden;
+    text-overflow: ellipsis;
+}
+
+.lu-table__body {
+    position:   relative;
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.lu-table__row {
+    min-height: var(--lu-row);
+    text-align: left;
+}
+
+.lu-table__row--selected {
+    background: var(--lu-color-surface);
+}
+
+.lu-table__cell {
+    display:       flex;
+    align-items:   center;
+    gap:           8px;
+    min-width:     0;
+    padding:       0 var(--lu-pad);
+    overflow:      hidden;
+    white-space:   nowrap;
+    text-overflow: ellipsis;
+}
+
+.lu-table__cell--end {
+    justify-content:      flex-end;
+    text-align:           right;
+    font-variant-numeric: tabular-nums;
+}
+
+.lu-table__empty {
+    padding: var(--lu-pad);
+    color:   var(--lu-color-secondary);
+}
+
+/* ── Прогресс загрузки ───────────────────────────────────────────────────────────── */
+
+.lu-progress {
+    display:        flex;
+    flex-direction: column;
+    gap:            8px;
+    min-width:      0;
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    line-height:    var(--lu-line-height);
+    color:          var(--lu-color-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.lu-progress__head,
+.lu-progress__meta {
+    display:         flex;
+    justify-content: space-between;
+    gap:             12px;
+    min-width:       0;
+}
+
+.lu-progress__label {
+    min-width:      0;
+    overflow:       hidden;
+    text-overflow:  ellipsis;
+    white-space:    nowrap;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-text);
+}
+
+.lu-progress__percent {
+    color: var(--lu-color-text);
+}
+
+.lu-progress__track {
+    position:   relative;
+    display:    block;
+    height:     4px;
+    overflow:   hidden;
+    background: var(--lu-color-grid);
+    color:      var(--lu-color-accent);
+}
+
+.lu-progress--strong .lu-progress__track {
+    color: var(--lu-color-line);
+}
+
+.lu-progress__fill {
+    position:   absolute;
+    top:        0;
+    bottom:     0;
+    left:       0;
+    background: currentColor;
+}
+
+/* Неизвестно сколько — отрезок ездит по линии, как у Loader. */
+.lu-progress__track--indeterminate::before {
+    content:           '';
+    position:          absolute;
+    top:               0;
+    bottom:            0;
+    left:              0;
+    width:             25%;
+    background:        currentColor;
+    animation:         lu-progress 1.4s linear infinite;
+}
+
+@keyframes lu-progress {
+    from { transform: translateX(-100%); }
+    to   { transform: translateX(400%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lu-progress__track--indeterminate::before {
+        animation:         none;
+        width:             100%;
+        opacity:           0.4;
+    }
+}
+
+/* ── Окно-диалог ─────────────────────────────────────────────────────────────────── */
+
+.lu-dialog-backdrop {
+    position:        fixed;
+    top:             0;
+    right:           0;
+    bottom:          0;
+    left:            0;
+    z-index:         1000;
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    padding:         var(--lu-gutter);
+    background:      var(--lu-color-scrim);
+    pointer-events:  auto;
+}
+
+.lu-dialog {
+    position:       relative;
+    display:        flex;
+    flex-direction: column;
+    box-sizing:     border-box;
+    max-width:      100%;
+    max-height:     100%;
+    background:     var(--lu-color-bg);
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size);
+    line-height:    var(--lu-line-height);
+    color:          var(--lu-color-text);
+    outline:        none;
+}
+
+.lu-dialog__head {
+    position:    relative;
+    display:     flex;
+    align-items: center;
+    gap:         12px;
+    padding:     0 4px 0 var(--lu-pad);
+    min-height:  calc(var(--lu-control) + 12px);
+}
+
+.lu-dialog__title {
+    flex:           1 1 auto;
+    min-width:      0;
+    margin:         0;
+    font-size:      var(--lu-font-size-small);
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+}
+
+.lu-dialog__body {
+    display:        flex;
+    flex-direction: column;
+    gap:            12px;
+    padding:        var(--lu-pad);
+    overflow-y:     auto;
+    min-height:     0;
+}
+
+.lu-dialog__actions {
+    position:        relative;
+    display:         flex;
+    justify-content: flex-end;
+    flex-wrap:       wrap;
+    gap:             8px;
+    padding:         var(--lu-pad);
+    background:      var(--lu-color-surface);
+}
+
+/* ── Уведомления ─────────────────────────────────────────────────────────────────── */
+
+.lu-toasts {
+    position:       fixed;
+    z-index:        1100;
+    display:        flex;
+    flex-direction: column;
+    gap:            8px;
+    pointer-events: none;
+}
+
+.lu-toasts--top {
+    top:         var(--lu-gutter);
+    left:        50%;
+    align-items: center;
+    transform:   translateX(-50%);
+}
+
+.lu-toasts--bottom-end {
+    right:       var(--lu-gutter);
+    bottom:      var(--lu-gutter);
+    align-items: flex-end;
+}
+
+.lu-toast {
+    position:       relative;
+    display:        flex;
+    align-items:    center;
+    gap:            10px;
+    box-sizing:     border-box;
+    min-width:      220px;
+    max-width:      440px;
+    padding:        10px var(--lu-pad) 10px calc(var(--lu-pad) + 2px);
+    background:     var(--lu-color-surface);
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size);
+    line-height:    var(--lu-line-height);
+    color:          var(--lu-color-text);
+    pointer-events: auto;
+}
+
+.lu-toast--error > .lu-line--left {
+    background: var(--lu-color-negative);
+}
+
+.lu-toast__text {
+    flex:      1 1 auto;
+    min-width: 0;
+}
+
+.lu-toast__close {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    width:           24px;
+    height:          24px;
+    margin-right:    -6px;
+    color:           var(--lu-color-secondary);
+}
+
+/* ── Сетка вариантов ─────────────────────────────────────────────────────────────── */
+
+/* Линии между ячейками — промежутки в 1px поверх цвета сетки: соседние ячейки делят одну линию. */
+.lu-choices {
+    display:    grid;
+    gap:        var(--lu-line);
+    padding:    var(--lu-line);
+    background: var(--lu-color-grid);
+}
+
+.lu-choice {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    min-width:       0;
+    min-height:      var(--lu-control);
+    padding:         4px 8px;
+    background:      var(--lu-color-surface);
+    font-family:     var(--lu-font);
+    font-size:       var(--lu-font-size-small);
+    line-height:     1.25;
+    text-align:      center;
+    color:           var(--lu-color-text);
+    overflow:        hidden;
+    overflow-wrap:   anywhere;
+}
+
+.lu-choice--on {
+    background: var(--lu-color-line);
+    color:      var(--lu-color-on-fill);
+}
+
+.lu-choice--dim {
+    color: var(--lu-color-muted);
+}
+
+.lu-choice--on.lu-choice--dim {
+    background: var(--lu-color-secondary);
+    color:      var(--lu-color-on-fill);
+}
+
+.lu-choice:disabled {
+    color:  var(--lu-color-muted);
+    cursor: default;
+}
+
+.lu-choice--filler {
+    min-height: 0;
+}
+
+/* Фокус на залитой ячейке — рамкой цвета фона. */
+.lu-choice--on:focus-visible {
+    outline-color: var(--lu-color-on-fill);
+}
+
+/* ── Ползунок ────────────────────────────────────────────────────────────────────── */
+
+.lu-slider {
+    display:               grid;
+    grid-template-columns: minmax(80px, 34%) minmax(80px, 1fr) 7ch;
+    align-items:           center;
+    gap:                   12px;
+    min-height:            var(--lu-control);
+    font-family:           var(--lu-font);
+    font-size:             var(--lu-font-size-small);
+    color:                 var(--lu-color-text);
+}
+
+.lu-slider--bare {
+    grid-template-columns: minmax(80px, 1fr) auto;
+}
+
+.lu-slider--disabled {
+    opacity: 0.4;
+}
+
+.lu-slider__label {
+    min-width:      0;
+    overflow:       hidden;
+    text-overflow:  ellipsis;
+    white-space:    nowrap;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-slider__value {
+    text-align:           right;
+    white-space:          nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.lu-slider__track {
+    position: relative;
+    display:  block;
+    height:   20px;
+}
+
+.lu-slider__line,
+.lu-slider__fill {
+    position:       absolute;
+    top:            50%;
+    left:           0;
+    height:         var(--lu-line-thick);
+    margin-top:     -1px;
+    pointer-events: none;
+}
+
+.lu-slider__line {
+    right:      0;
+    background: var(--lu-color-grid);
+}
+
+.lu-slider__fill {
+    background: var(--lu-color-accent);
+}
+
+.lu-slider__input {
+    position:           absolute;
+    top:                0;
+    left:               -6px;
+    width:              calc(100% + 12px);
+    height:             100%;
+    margin:             0;
+    background:         transparent;
+    cursor:             pointer;
+    -webkit-appearance: none;
+    -moz-appearance:         none;
+         appearance:         none;
+}
+
+.lu-slider__input:focus {
+    outline: none;
+}
+
+.lu-slider__input::-webkit-slider-runnable-track {
+    height:     100%;
+    background: transparent;
+}
+
+.lu-slider__input::-webkit-slider-thumb {
+    width:              12px;
+    height:             12px;
+    margin-top:         4px;
+    border:             0;
+    border-radius:      0;
+    background:         var(--lu-color-line);
+    -webkit-appearance: none;
+    appearance:         none;
+}
+
+.lu-slider__input::-moz-range-track {
+    background: transparent;
+}
+
+.lu-slider__input::-moz-range-thumb {
+    width:         12px;
+    height:        12px;
+    border:        0;
+    border-radius: 0;
+    background:    var(--lu-color-line);
+}
+
+.lu-slider__input:focus-visible::-webkit-slider-thumb {
+    background: var(--lu-color-accent);
+    outline:    var(--lu-line-thick) solid var(--lu-color-line);
+}
+
+.lu-slider__input:focus-visible::-moz-range-thumb {
+    background: var(--lu-color-accent);
+}
+
+.lu-slider__input:disabled {
+    cursor: default;
+}
+
+/* ── Игровой слой ────────────────────────────────────────────────────────────────── */
+
+/* Страница поверх игры: прозрачна везде, кроме панелей (CefUE пропускает клики сквозь прозрачное). */
+html.lu-game-root,
+html.lu-game-root body {
+    margin:     0;
+    height:     100%;
+    overflow:   hidden;
+    background: transparent;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.lu-game {
+    position:       fixed;
+    top:            0;
+    right:          0;
+    bottom:         0;
+    left:           0;
+    overflow:       hidden;
+    pointer-events: none;
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size);
+    line-height:    var(--lu-line-height);
+    color:          var(--lu-color-text);
+}
+
+.lu-hud-anchor {
+    position:       absolute;
+    display:        flex;
+    flex-direction: column;
+    gap:            8px;
+    pointer-events: none;
+}
+
+.lu-hud-anchor--interactive {
+    pointer-events: auto;
+}
+
+.lu-hud-anchor--top-left     { top: var(--lu-gutter); left: var(--lu-gutter); align-items: flex-start; }
+.lu-hud-anchor--top          { top: var(--lu-gutter); left: 50%; align-items: center; transform: translateX(-50%); }
+.lu-hud-anchor--top-right    { top: var(--lu-gutter); right: var(--lu-gutter); align-items: flex-end; }
+.lu-hud-anchor--left         { top: 50%; left: var(--lu-gutter); align-items: flex-start; transform: translateY(-50%); }
+.lu-hud-anchor--center       { top: 50%; left: 50%; align-items: center; transform: translate(-50%, -50%); }
+.lu-hud-anchor--right        { top: 50%; right: var(--lu-gutter); align-items: flex-end; transform: translateY(-50%); }
+.lu-hud-anchor--bottom-left  { bottom: var(--lu-gutter); left: var(--lu-gutter); align-items: flex-start; }
+.lu-hud-anchor--bottom       { bottom: var(--lu-gutter); left: 50%; align-items: center; transform: translateX(-50%); }
+.lu-hud-anchor--bottom-right { bottom: var(--lu-gutter); right: var(--lu-gutter); align-items: flex-end; }
+
+.lu-hud-panel {
+    position:   relative;
+    box-sizing: border-box;
+    padding:    8px var(--lu-pad);
+    background: var(--lu-color-hud);
+}
+
+.lu-hud-panel--solid {
+    background: var(--lu-color-hud-solid);
+}
+
+/* Полоса значения: подпись | полоса | число. */
+.lu-valuebar {
+    display:     flex;
+    align-items: center;
+    gap:         10px;
+    min-width:   0;
+}
+
+.lu-valuebar__label {
+    flex:           none;
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-valuebar__track {
+    position:   relative;
+    display:    block;
+    flex:       1 1 auto;
+    min-width:  60px;
+    height:     6px;
+    background: var(--lu-color-grid);
+    color:      var(--lu-color-line);
+}
+
+.lu-valuebar__fill {
+    position:   absolute;
+    top:        0;
+    bottom:     0;
+    left:       0;
+    background: currentColor;
+}
+
+.lu-valuebar--warn .lu-valuebar__track   { color: var(--lu-color-accent); }
+.lu-valuebar--danger .lu-valuebar__track { color: var(--lu-color-negative); }
+.lu-valuebar--danger .lu-valuebar__value { color: var(--lu-color-negative); }
+
+.lu-valuebar__value {
+    flex:                 none;
+    min-width:            3ch;
+    font-size:            var(--lu-font-size-title);
+    font-weight:          500;
+    text-align:           right;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Крупное число с подписью. */
+.lu-readout {
+    display:        flex;
+    flex-direction: column;
+    gap:            2px;
+}
+
+.lu-readout--end {
+    align-items: flex-end;
+    text-align:  right;
+}
+
+.lu-readout__line {
+    display:     flex;
+    align-items: baseline;
+    gap:         6px;
+}
+
+.lu-readout__value {
+    display:              inline-block;
+    font-weight:          500;
+    line-height:          1;
+    white-space:          nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.lu-readout--end .lu-readout__value {
+    text-align: right;
+}
+
+.lu-readout--s .lu-readout__value { font-size: calc(var(--lu-font-size) * 1.5); }
+.lu-readout--m .lu-readout__value { font-size: calc(var(--lu-font-size) * 2.2); }
+.lu-readout--l .lu-readout__value { font-size: calc(var(--lu-font-size) * 3.2); }
+
+.lu-readout--accent .lu-readout__value { color: var(--lu-color-accent); }
+.lu-readout--danger .lu-readout__value { color: var(--lu-color-negative); }
+
+.lu-readout__suffix {
+    font-size: var(--lu-font-size);
+    color:     var(--lu-color-secondary);
+}
+
+.lu-readout__label {
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+    white-space:    nowrap;
+}
+
+/* Счётчики через вертикальные линии (свои имена: .lu-counter — счётчик Messenger). */
+.lu-counters {
+    display:   flex;
+    flex-wrap: wrap;
+}
+
+.lu-counters__item {
+    display:     flex;
+    align-items: baseline;
+    gap:         6px;
+    padding:     0 10px;
+    border-left: var(--lu-line) solid var(--lu-color-grid);
+}
+
+.lu-counters__item:first-child {
+    padding-left: 0;
+    border-left:  0;
+}
+
+.lu-counters__item:last-child {
+    padding-right: 0;
+}
+
+.lu-counters__label {
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-counters__value {
+    font-weight:          500;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Метки мест. */
+.lu-slots {
+    display:   flex;
+    flex-wrap: wrap;
+    gap:       6px;
+}
+
+.lu-slot {
+    display:        inline-flex;
+    align-items:    stretch;
+    border:         var(--lu-line) solid var(--lu-color-grid);
+    font-size:      var(--lu-font-size-small);
+    line-height:    20px;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    white-space:    nowrap;
+}
+
+.lu-slot__key {
+    padding:      0 6px;
+    border-right: var(--lu-line) solid var(--lu-color-grid);
+    color:        var(--lu-color-secondary);
+}
+
+.lu-slot__label {
+    padding: 0 8px;
+}
+
+.lu-slot--mine {
+    border-color: var(--lu-color-accent);
+    background:   var(--lu-color-accent);
+    color:        var(--lu-color-on-accent);
+}
+
+.lu-slot--mine .lu-slot__key {
+    border-color: var(--lu-color-on-accent);
+    color:        var(--lu-color-on-accent);
+}
+
+.lu-slot--taken {
+    color: var(--lu-color-muted);
+}
+
+/* Клавиша и подсказка. */
+.lu-kbd {
+    display:         inline-flex;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    min-width:       22px;
+    height:          22px;
+    padding:         0 6px;
+    border:          var(--lu-line) solid var(--lu-color-line);
+    font-family:     var(--lu-font);
+    font-size:       var(--lu-font-size-small);
+    font-weight:     500;
+    line-height:     1;
+    text-transform:  uppercase;
+    color:           var(--lu-color-text);
+    white-space:     nowrap;
+}
+
+.lu-keyhint {
+    display:     inline-flex;
+    align-items: center;
+    gap:         6px;
+}
+
+.lu-keyhint__text {
+    margin-left: 2px;
+}
+
+/* Прицел: точка отсчёта — центр экрана, SVG формы стоит вокруг неё. Тёмный край — по желанию (--edge), для светлой сцены. */
+.lu-crosshair {
+    position:       absolute;
+    top:            50%;
+    left:           50%;
+    width:          0;
+    height:         0;
+    pointer-events: none;
+    --lu-crosshair-color: var(--lu-color-text);
+}
+
+.lu-crosshair svg {
+    position: absolute;
+    overflow: visible;
+    fill:     var(--lu-crosshair-color);
+}
+
+.lu-crosshair--edge rect {
+    stroke:          rgba(0, 0, 0, .55);
+    stroke-width:    1px;
+    paint-order:     stroke;
+    vector-effect:   non-scaling-stroke;
+}
+
+/* ── Компьютер: колонки, связь, заголовок окна, строка состояния, ошибка поля ───────── */
+
+.lu-columns {
+    display:               grid;
+    grid-template-columns: var(--lu-columns, repeat(2, minmax(0, 1fr)));
+    gap:                   var(--lu-gutter);
+    align-items:           start;
+    min-width:             0;
+}
+
+.lu-columns--stretch {
+    align-items: stretch;
+}
+
+/* Растянутые блоки: рамка во всю высоту колонки. */
+.lu-columns--stretch > .lu-block {
+    height: 100%;
+}
+
+@media (max-width: 720px) {
+    .lu-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.lu-signal {
+    display:     inline-flex;
+    align-items: flex-end;
+    gap:         6px;
+    color:       var(--lu-color-text);
+    white-space: nowrap;
+}
+
+.lu-signal__bars {
+    display:     inline-flex;
+    align-items: flex-end;
+    gap:         2px;
+    height:      12px;
+}
+
+.lu-signal__bar {
+    display:    block;
+    width:      3px;
+    background: var(--lu-color-grid);
+}
+
+.lu-signal__bar--on {
+    background: currentColor;
+}
+
+.lu-signal--weak {
+    color: var(--lu-color-negative);
+}
+
+.lu-signal__value {
+    font-family:          var(--lu-font);
+    font-size:            var(--lu-font-size-small);
+    font-variant-numeric: tabular-nums;
+    line-height:          1;
+}
+
+.lu-windowbar {
+    position:    relative;
+    display:     flex;
+    align-items: stretch;
+    height:      32px;
+    background:  var(--lu-color-bg);
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.lu-windowbar__before,
+.lu-windowbar__after {
+    display:     flex;
+    align-items: center;
+    gap:         4px;
+    padding:     0 8px;
+}
+
+.lu-windowbar__title {
+    display:        flex;
+    flex:           1 1 auto;
+    align-items:    center;
+    gap:            8px;
+    min-width:      0;
+    padding:        0 12px;
+    overflow:       hidden;
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    white-space:    nowrap;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-windowbar__before + .lu-windowbar__title {
+    padding-left: 0;
+}
+
+.lu-windowbar__buttons {
+    display: flex;
+}
+
+.lu-windowbar__button {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    width:           46px;
+    height:          100%;
+    padding:         0;
+    border:          0;
+    border-radius:   0;
+    background:      transparent;
+    color:           var(--lu-color-text);
+    cursor:          pointer;
+}
+
+.lu-windowbar__button:focus-visible {
+    outline:        2px solid var(--lu-color-accent);
+    outline-offset: -2px;
+}
+
+.lu-windowbar__button:hover {
+    background: var(--lu-color-grid);
+}
+
+.lu-windowbar__button--close:hover {
+    background: var(--lu-color-negative);
+    color:      #FFFFFF;
+}
+
+.lu-statusbar {
+    position:    relative;
+    display:     flex;
+    align-items: stretch;
+    min-height:  26px;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    font-variant-numeric: tabular-nums;
+    color:       var(--lu-color-secondary);
+    background:  var(--lu-color-bg);
+    white-space: nowrap;
+}
+
+.lu-statusbar__item {
+    position:    relative;
+    display:     flex;
+    align-items: center;
+    gap:         6px;
+    padding:     0 12px;
+    min-width:   0;
+}
+
+.lu-statusbar__label {
+    color: var(--lu-color-muted);
+}
+
+.lu-statusbar__value {
+    color:         var(--lu-color-text);
+    overflow:      hidden;
+    text-overflow: ellipsis;
+}
+
+.lu-statusbar__dot {
+    width:      6px;
+    height:     6px;
+    flex:       0 0 auto;
+    background: currentColor;
+}
+
+.lu-statusbar__item--accent   { color: var(--lu-color-accent); }
+.lu-statusbar__item--negative { color: var(--lu-color-negative); }
+.lu-statusbar__item--accent   .lu-statusbar__value { color: var(--lu-color-accent); }
+.lu-statusbar__item--negative .lu-statusbar__value { color: var(--lu-color-negative); }
+.lu-statusbar__item--muted    .lu-statusbar__value { color: var(--lu-color-muted); }
+
+.lu-statusbar__after {
+    display:     flex;
+    align-items: center;
+    gap:         8px;
+    margin-left: auto;
+    padding:     0 12px;
+}
+
+.lu-field__error {
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-negative);
+}
+
+/* Неверное значение: линия снизу — цветом ошибки, и в фокусе тоже. */
+.lu-input.lu-input--invalid > .lu-line,
+.lu-input.lu-input--invalid:focus-within > .lu-line,
+.lu-field--invalid .lu-input > .lu-line,
+.lu-field--invalid .lu-input:focus-within > .lu-line {
+    background: var(--lu-color-negative);
+}
+
+/* Экран по высоте родителя (Page fill), а не окна. */
+.lu-page.lu-page--fill {
+    min-height: 100%;
+}
+
+/* Каркас окна: полосы сверху и снизу на месте, прокручивается только тело. */
+.lu-appshell {
+    display:        flex;
+    flex-direction: column;
+    height:         100vh;
+    overflow:       hidden;
+}
+
+.lu-appshell > .lu-windowbar,
+.lu-appshell > .lu-statusbar {
+    flex: 0 0 auto;
+}
+
+.lu-appshell__body {
+    position:   relative;
+    flex:       1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.lu-appshell__body > .lu-page {
+    min-height: 100%;
+}
+
+/* ── Игровой слой: метка объекта, метка ствола, экран загрузки ───────────────────── */
+
+/* Метка объекта в мире: точка, справа клавиша и действие. Опорная точка — центр точки. */
+.lu-worldmark {
+    display:        inline-flex;
+    align-items:    center;
+    gap:            8px;
+    pointer-events: none;
+    white-space:    nowrap;
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size);
+    line-height:    1;
+    color:          var(--lu-color-text);
+}
+
+.lu-worldmark__dot {
+    flex:       none;
+    width:      8px;
+    height:     8px;
+    background: var(--lu-color-accent);
+    outline:    1px solid rgba(0, 0, 0, .55);
+}
+
+.lu-worldmark--dim .lu-worldmark__dot {
+    width:      6px;
+    height:     6px;
+    background: var(--lu-color-secondary);
+}
+
+.lu-worldmark__hint {
+    display:     inline-flex;
+    align-items: center;
+    gap:         6px;
+    padding:     3px 6px 3px 3px;
+    background:  var(--lu-color-hud);
+}
+
+/* Метка ствола: кольцо или стрелка, тёмный край под линией. */
+.lu-aimmark {
+    display:        block;
+    overflow:       visible;
+    pointer-events: none;
+    --lu-aimmark-color: var(--lu-color-accent);
+}
+
+.lu-aimmark polyline {
+    fill:            none;
+    stroke-linejoin: miter;
+    stroke-linecap:  butt;
+}
+
+.lu-aimmark__edge {
+    stroke:       rgba(0, 0, 0, .9);
+    stroke-width: 4px;
+}
+
+.lu-aimmark__line {
+    stroke:       var(--lu-aimmark-color);
+    stroke-width: 2px;
+}
+
+/* Круговое меню: сектора из прямых отрезков, выбранный — оранжевый. */
+.lu-radial {
+    position:       relative;
+    pointer-events: none;
+}
+
+.lu-radial svg {
+    display:  block;
+    overflow: visible;
+}
+
+.lu-radial__sector path,
+.lu-radial__sub path {
+    fill:            var(--lu-color-hud);
+    stroke:          rgba(255, 255, 255, .28);
+    stroke-width:    1px;
+    stroke-linejoin: miter;
+}
+
+.lu-radial__hub {
+    fill: var(--lu-color-hud);
+}
+
+.lu-radial__sector image,
+.lu-radial__sub image {
+    opacity: .72;
+}
+
+.lu-radial__sector--on > path,
+.lu-radial__sub--on path {
+    fill:         rgba(255, 106, 26, .28);
+    stroke:       var(--lu-color-accent);
+    stroke-width: 2px;
+}
+
+.lu-radial__sector--on > image,
+.lu-radial__sub--on image {
+    opacity: 1;
+}
+
+.lu-radial__center {
+    position:        absolute;
+    left:            50%;
+    top:             50%;
+    transform:       translate(-50%, -50%);
+    display:         flex;
+    flex-direction:  column;
+    align-items:     center;
+    gap:             4px;
+    font-family:     var(--lu-font-display);
+    font-size:       var(--lu-font-size-title);
+    text-transform:  uppercase;
+    text-align:      center;
+    color:           var(--lu-color-text);
+}
+
+/* Экран загрузки: во всё окно, по центру заголовок, Loader и состояние. */
+.lu-loading-screen {
+    position:        fixed;
+    top:             0;
+    right:           0;
+    bottom:          0;
+    left:            0;
+    display:         flex;
+    flex-direction:  column;
+    align-items:     center;
+    justify-content: center;
+    gap:             28px;
+    background:      var(--lu-color-bg);
+    color:           var(--lu-color-text);
+    font-family:     var(--lu-font);
+}
+
+.lu-loading-screen__title {
+    font-family:    var(--lu-font-display);
+    font-size:      44px;
+    line-height:    1;
+    text-transform: uppercase;
+}
+
+.lu-loading-screen__status {
+    font-size: var(--lu-font-size);
+    color:     var(--lu-color-secondary);
+}
+/*
+ * line-ui — части мессенджера: две колонки, экран во всю высоту, аватар, счётчик, строка чата,
+ * переписка (пузыри, даты, цитаты, реакции, фото, файлы, голосовые), поле ввода.
+ * Те же правила: только прямые линии, без скруглений, теней и градиентов, без анимаций появления.
+ */
+
+/* ── Две колонки ─────────────────────────────────────────────────────────────────── */
+
+.lu-split {
+    display:    flex;
+    box-sizing: border-box;
+    height:     100%;
+    min-height: 0;
+}
+
+.lu-split__side,
+.lu-split__main {
+    display:            flex;
+    flex-direction:     column;
+    min-width:          0;
+    min-height:         0;
+}
+
+.lu-split__side {
+    flex:  none;
+    width: 400px;
+}
+
+.lu-split__main {
+    flex:             1 1 auto;
+}
+
+/* Между колонками — один отступ, а не два. */
+.lu-split__main > .lu-screen {
+    padding-left: 0;
+}
+
+@media (max-width: 899px) {
+    .lu-split__side {
+        width: 100%;
+    }
+
+    .lu-split--side .lu-split__main,
+    .lu-split--main .lu-split__side {
+        display: none;
+    }
+
+    .lu-split__main > .lu-screen {
+        padding-left: var(--lu-gutter);
+        padding-left: calc(env(safe-area-inset-left) + var(--lu-gutter));
+    }
+
+    .lu-split__main > .lu-screen--plain {
+        padding-left: var(--lu-gutter);
+    }
+}
+
+/* ── Экран во всю высоту ─────────────────────────────────────────────────────────── */
+
+.lu-screen {
+    display:            flex;
+    flex-direction:     column;
+    gap:                var(--lu-gutter);
+    box-sizing:         border-box;
+    height:             100%;
+    min-height:         0;
+    padding-top:        var(--lu-gutter);
+    padding-right:      var(--lu-gutter);
+    padding-bottom:     var(--lu-gutter);
+    padding-left:       var(--lu-gutter);
+    padding-top:        calc(env(safe-area-inset-top) + var(--lu-gutter));
+    padding-right:      calc(env(safe-area-inset-right) + var(--lu-gutter));
+    padding-bottom:     calc(env(safe-area-inset-bottom) + var(--lu-gutter));
+    padding-left:       calc(env(safe-area-inset-left) + var(--lu-gutter));
+}
+
+.lu-screen--plain {
+    padding: var(--lu-gutter);
+}
+
+.lu-screen > * {
+    flex: none;
+}
+
+.lu-screen__footer {
+    position:   relative;
+    margin-top: auto;
+}
+
+/* Блок с прокруткой: облегает содержимое, а когда оно не помещается — упирается в свободную высоту. */
+.lu-scroll-block {
+    flex:             0 1 auto;
+    min-height:       0;
+}
+
+.lu-scroll-block--grow {
+    flex:             1 1 auto;
+}
+
+.lu-scroll-block--bottom {
+    margin-top: auto;
+}
+
+/* Перед нижним блоком (footer) прижатый к низу блок отдаёт ему margin-top: auto. */
+.lu-scroll-block--bottom ~ .lu-screen__footer {
+    margin-top: 0;
+}
+
+.lu-scroll-block__body {
+    flex:                       1 1 auto;
+    min-height:                 0;
+    overflow-y:                 auto;
+    overflow-x:                 hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior:        contain;
+}
+
+/* Несколько блоков, прокручиваемых вместе: та же колонка с отступами, что и экран. */
+.lu-scroll-stack {
+    display:                    flex;
+    flex-direction:             column;
+    gap:                        var(--lu-gutter);
+    flex:                       0 1 auto;
+    min-height:                 0;
+    overflow-y:                 auto;
+    overflow-x:                 hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior:        contain;
+}
+
+.lu-scroll-stack > * {
+    flex: none;
+}
+
+/* На компьютере полоса прокрутки встаёт в отступ у края экрана: правые линии блоков — вровень с шапкой. */
+@media (hover: hover) and (pointer: fine) {
+    .lu-scroll-stack {
+        margin-right: -8px;
+    }
+}
+
+/* Полосы прокрутки: на компьютере — тонкая полоса цветом сетки, место под неё оставлено всегда
+   (содержимое не прыгает); на телефоне — скрыты. */
+.lu-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--lu-color-grid) transparent;
+}
+
+.lu-scroll::-webkit-scrollbar {
+    width:  8px;
+    height: 8px;
+}
+
+.lu-scroll::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.lu-scroll::-webkit-scrollbar-thumb {
+    background: var(--lu-color-grid);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .lu-scroll {
+        scrollbar-gutter: stable;
+    }
+}
+
+@media (hover: none) {
+    .lu-scroll {
+        scrollbar-width: none;
+    }
+
+    .lu-scroll::-webkit-scrollbar {
+        display: none;
+    }
+}
+
+/* ── Аватар ──────────────────────────────────────────────────────────────────────── */
+
+.lu-avatar {
+    position:        relative;
+    display:         inline-flex;
+    flex:            none;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    background:      var(--lu-color-surface);
+    font-family:     var(--lu-font);
+    font-weight:     500;
+    letter-spacing:  0.02em;
+    color:           var(--lu-color-secondary);
+    -webkit-user-select: none;
+    user-select:     none;
+}
+
+.lu-avatar > img {
+    display:    block;
+    width:      100%;
+    height:     100%;
+    object-fit: cover;
+}
+
+.lu-avatar__badge {
+    position:       absolute;
+    z-index:        2;
+    right:          -3px;
+    bottom:         -3px;
+    min-width:      16px;
+    height:         14px;
+    padding:        0 3px;
+    box-sizing:     border-box;
+    background:     var(--lu-color-line);
+    color:          var(--lu-color-on-fill);
+    font-size:      9px;
+    font-weight:    500;
+    line-height:    14px;
+    text-align:     center;
+    letter-spacing: 0;
+}
+
+.lu-avatar__online {
+    position:   absolute;
+    z-index:    2;
+    top:        -3px;
+    right:      -3px;
+    width:      9px;
+    height:     9px;
+    background: var(--lu-color-accent);
+    box-shadow: none;
+    outline:    2px solid var(--lu-color-bg);
+}
+
+/* ── Счётчик ─────────────────────────────────────────────────────────────────────── */
+
+.lu-counter {
+    display:     inline-block;
+    flex:        none;
+    box-sizing:  border-box;
+    min-width:   20px;
+    height:      20px;
+    padding:     0 5px;
+    background:  var(--lu-color-accent);
+    color:       var(--lu-color-on-accent);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    font-weight: 500;
+    line-height: 20px;
+    text-align:  center;
+    white-space: nowrap;
+}
+
+.lu-counter--muted {
+    background: var(--lu-color-muted);
+    color:      var(--lu-color-on-fill);
+}
+
+.lu-counter--dot {
+    min-width: 0;
+    width:     10px;
+    height:    10px;
+    padding:   0;
+}
+
+/* ── Строка чата ─────────────────────────────────────────────────────────────────── */
+
+.lu-chat-item {
+    gap:         12px;
+    min-height:  calc(var(--lu-row) + 20px);
+    padding-top: 10px;
+    padding-bottom: 10px;
+}
+
+.lu-chat-item__body {
+    display:            flex;
+    flex-direction:     column;
+    flex:               1 1 auto;
+    gap:                2px;
+    min-width:          0;
+}
+
+.lu-chat-item__row {
+    display:     flex;
+    align-items: center;
+    gap:         8px;
+    min-width:   0;
+}
+
+.lu-chat-item__title {
+    display:          flex;
+    align-items:      center;
+    gap:              4px;
+    flex:             1 1 auto;
+    min-width:        0;
+    font-weight:      500;
+}
+
+.lu-chat-item__name,
+.lu-chat-item__preview {
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+    min-width:     0;
+}
+
+.lu-chat-item__title .lu-icon {
+    color: var(--lu-color-muted);
+}
+
+.lu-chat-item__date {
+    flex:        none;
+    font-size:   var(--lu-font-size-small);
+    color:       var(--lu-color-secondary);
+    white-space: nowrap;
+}
+
+.lu-chat-item__preview {
+    flex:             1 1 auto;
+    font-size:        var(--lu-font-size-small);
+    color:            var(--lu-color-secondary);
+}
+
+.lu-chat-item__after {
+    display:     flex;
+    flex:        none;
+    align-items: center;
+    gap:         6px;
+    color:       var(--lu-color-muted);
+}
+
+/* ── Переписка ───────────────────────────────────────────────────────────────────── */
+
+.lu-day {
+    position:    sticky;
+    top:         0;
+    z-index:     3;
+    display:     flex;
+    align-items: center;
+    padding:     10px 0;
+    pointer-events: none;
+}
+
+.lu-day__line {
+    flex:             1 1 auto;
+    width:            auto;
+}
+
+.lu-day__label {
+    position:       relative;
+    flex:           none;
+    padding:        2px 8px;
+    background:     var(--lu-color-bg);
+    font-family:    var(--lu-font);
+    font-size:      10px;
+    line-height:    16px;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-service-msg {
+    margin:      8px auto;
+    max-width:   80%;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    line-height: var(--lu-line-height);
+    text-align:  center;
+    color:       var(--lu-color-secondary);
+    overflow-wrap: anywhere;
+}
+
+.lu-msg-row {
+    display:     flex;
+    align-items: flex-end;
+    gap:         8px;
+    margin-top:  4px;
+    min-width:   0;
+}
+
+.lu-msg-row--first {
+    margin-top: 12px;
+}
+
+.lu-msg-row--out {
+    justify-content:  flex-end;
+}
+
+.lu-msg-row__avatar {
+    flex:   none;
+    width:  32px;
+    height: 32px;
+}
+
+/* Пузырь: максимум ~80% ширины ленты, до 560px на широком экране. */
+.lu-bubble {
+    position:    relative;
+    box-sizing:  border-box;
+    max-width:   min(82%, 560px);
+    min-width:   0;
+    padding:     8px 12px 6px;
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+}
+
+.lu-bubble--out {
+    padding-right: 14px;
+}
+
+.lu-bubble--bare {
+    padding:    0;
+    background: none;
+}
+
+.lu-bubble--media {
+    padding: 1px;
+}
+
+.lu-bubble--out.lu-bubble--media {
+    padding-right: 2px;
+}
+
+.lu-bubble > * + * {
+    margin-top: 6px;
+}
+
+.lu-bubble > .lu-line,
+.lu-bubble > .lu-meta {
+    margin-top: 0;
+}
+
+/* Переход к сообщению: рамка на миг оранжевая (без анимации появления — просто цвет). */
+.lu-bubble--flash > .lu-line {
+    background: var(--lu-color-accent);
+}
+
+.lu-bubble--selected {
+    background: var(--lu-color-press);
+}
+
+.lu-bubble__from {
+    font-size:      var(--lu-font-size-small);
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-accent);
+    overflow:       hidden;
+    text-overflow:  ellipsis;
+    white-space:    nowrap;
+}
+
+.lu-bubble__text {
+    white-space:   pre-wrap;
+    overflow-wrap: anywhere;
+    word-break:    break-word;
+}
+
+.lu-bubble__spacer {
+    display: inline-block;
+    height:  1px;
+}
+
+.lu-bubble__text a {
+    color:                     inherit;
+    text-decoration:           underline;
+    text-decoration-color:     var(--lu-color-accent);
+    text-underline-offset:     3px;
+}
+
+.lu-bubble__text code {
+    font-family: var(--lu-font);
+    padding:     0 3px;
+    background:  var(--lu-color-press);
+}
+
+/* Время и галочки — в правом нижнем углу пузыря. */
+.lu-meta {
+    position:    absolute;
+    right:       10px;
+    bottom:      5px;
+    display:     inline-flex;
+    align-items: center;
+    gap:         3px;
+    font-size:   10px;
+    line-height: 14px;
+    white-space: nowrap;
+    color:       var(--lu-color-secondary);
+}
+
+.lu-bubble--out > .lu-meta {
+    right: 12px;
+}
+
+/* Без текста (только вложение) — время отдельной строкой справа, а не поверх. */
+.lu-meta--line {
+    position:        static;
+    display:         flex;
+    justify-content: flex-end;
+    margin-top:      4px !important;
+}
+
+.lu-meta--overlay {
+    right:      6px;
+    bottom:     6px;
+    padding:    1px 5px;
+    background: var(--lu-color-scrim);
+    color:      #FFFFFF;
+}
+
+.lu-meta__edited {
+    margin-right: 3px;
+}
+
+.lu-meta__status {
+    display: inline-flex;
+}
+
+.lu-meta__status--read {
+    color: var(--lu-color-accent);
+}
+
+/* Цитата: ответ, пересылка. */
+.lu-quote {
+    position:           relative;
+    display:            flex;
+    flex-direction:     column;
+    box-sizing:         border-box;
+    width:              100%;
+    min-width:          0;
+    padding:            2px 0 2px 10px;
+    font-family:        var(--lu-font);
+    font-size:          var(--lu-font-size-small);
+    line-height:        var(--lu-line-height);
+    text-align:         left;
+    color:              var(--lu-color-text);
+}
+
+button.lu-quote:active {
+    background: var(--lu-color-press);
+}
+
+.lu-quote__title {
+    font-weight:   500;
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+.lu-quote__text {
+    color:         var(--lu-color-secondary);
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+/* Реакции. */
+.lu-reactions {
+    display:   flex;
+    flex-wrap: wrap;
+    gap:       4px;
+}
+
+.lu-reaction {
+    display:     inline-flex;
+    align-items: center;
+    gap:         4px;
+    box-sizing:  border-box;
+    height:      24px;
+    padding:     0 6px;
+    border:      var(--lu-line) solid var(--lu-color-grid);
+    background:  var(--lu-color-bg);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    color:       var(--lu-color-text);
+}
+
+.lu-reaction--mine {
+    border-color: var(--lu-color-accent);
+    background:   var(--lu-color-accent);
+    color:        var(--lu-color-on-accent);
+}
+
+.lu-reaction__emoji {
+    font-size:   14px;
+    line-height: 1;
+}
+
+.lu-reaction__emoji img {
+    display: block;
+    width:   16px;
+    height:  16px;
+}
+
+/* Фото и видео. */
+.lu-media {
+    position:   relative;
+    overflow:   hidden;
+    width:      100%;
+    max-width:  100%;
+    min-width:  120px;
+    max-height: 420px;
+    background: var(--lu-color-grid);
+}
+
+.lu-media--pressable {
+    cursor: pointer;
+}
+
+.lu-media > img,
+.lu-media > video {
+    display:    block;
+    width:      100%;
+    height:     100%;
+    object-fit: cover;
+}
+
+.lu-bubble--media .lu-media,
+.lu-bubble .lu-media {
+    width: 300px;
+}
+
+.lu-album {
+    display: grid;
+    gap:     2px;
+    width:   300px;
+    max-width: 100%;
+    grid-template-columns: 1fr 1fr;
+}
+
+.lu-album .lu-media {
+    width:        100%;
+    min-width:    0;
+    aspect-ratio: 1 / 1 !important;
+}
+
+.lu-album--3 > :first-child {
+    grid-column:  1 / 3;
+}
+
+.lu-album--3 > :first-child.lu-media {
+    aspect-ratio: 2 / 1 !important;
+}
+
+/* Файл. */
+.lu-file {
+    display:     flex;
+    align-items: center;
+    gap:         10px;
+    box-sizing:  border-box;
+    width:       100%;
+    min-width:   200px;
+    padding:     2px 0;
+    text-align:  left;
+}
+
+.lu-file:active {
+    background: var(--lu-color-press);
+}
+
+.lu-file--busy {
+    opacity: 0.6;
+}
+
+.lu-file__ext {
+    position:        relative;
+    display:         flex;
+    flex:            none;
+    align-items:     center;
+    justify-content: center;
+    width:           40px;
+    height:          40px;
+    background:      var(--lu-color-bg);
+    font-size:       10px;
+    font-weight:     500;
+    letter-spacing:  var(--lu-label-spacing);
+    color:           var(--lu-color-accent);
+}
+
+.lu-file__body {
+    display:            flex;
+    flex-direction:     column;
+    min-width:          0;
+}
+
+.lu-file__title {
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+.lu-file__subtitle {
+    font-size: var(--lu-font-size-small);
+    color:     var(--lu-color-secondary);
+}
+
+/* Волна голосового. */
+.lu-wave {
+    display:     flex;
+    align-items: center;
+    gap:         2px;
+    height:      28px;
+    min-width:   0;
+    cursor:      pointer;
+    touch-action: none;
+}
+
+.lu-wave > i {
+    display:    block;
+    flex:       1 1 0;
+    max-width:  3px;
+    min-width:  2px;
+    background: var(--lu-color-muted);
+}
+
+.lu-wave > i.lu-wave__on {
+    background: var(--lu-color-accent);
+}
+
+/* ── Поле ввода ──────────────────────────────────────────────────────────────────── */
+
+.lu-composer {
+    position:    relative;
+    font-family: var(--lu-font);
+    color:       var(--lu-color-text);
+}
+
+.lu-composer__row {
+    display:     flex;
+    align-items: stretch;
+    min-height:  52px;
+}
+
+.lu-composer__before,
+.lu-composer__after {
+    position:    relative;
+    display:     flex;
+    flex:        none;
+    align-items: flex-end;
+    padding:     4px;
+}
+
+.lu-composer__field {
+    display:          flex;
+    align-items:      center;
+    flex:             1 1 auto;
+    min-width:        0;
+    padding:          8px var(--lu-pad);
+}
+
+.lu-composer__strip {
+    position:    relative;
+    display:     flex;
+    align-items: center;
+    gap:         10px;
+    min-height:  48px;
+    padding:     4px 4px 4px var(--lu-pad);
+    box-sizing:  border-box;
+}
+
+.lu-composer__strip > .lu-quote {
+    flex:             1 1 auto;
+}
+
+/* Дата прилипла к верху ленты (класс ставит приложение при прокрутке): без линий по сторонам — они
+   перечёркивали бы сообщения под ней; `lu-day--idle` — лента не прокручивается, прилипшая дата спрятана. */
+.lu-day--stuck .lu-day__line {
+    visibility: hidden;
+}
+
+.lu-day--stuck.lu-day--idle {
+    visibility: hidden;
+}
+/* ── Меню действий, флажок, выбор реакции ────────────────────────────────────────────
+ * Меню: на ПК — у курсора, на телефоне — лист снизу. Без анимации появления. */
+
+.lu-menu-backdrop {
+    position: fixed;
+    top:      0;
+    right:    0;
+    bottom:   0;
+    left:     0;
+    z-index:  1000;
+}
+
+.lu-menu-backdrop--sheet {
+    display:         flex;
+    flex-direction:  column;
+    justify-content: flex-end;
+    box-sizing:      border-box;
+    padding:         var(--lu-gutter);
+    padding-right:   calc(env(safe-area-inset-right) + var(--lu-gutter));
+    padding-bottom:  calc(env(safe-area-inset-bottom) + var(--lu-gutter));
+    padding-left:    calc(env(safe-area-inset-left) + var(--lu-gutter));
+    background:      var(--lu-color-scrim);
+}
+
+.lu-menu {
+    position:       relative;
+    display:        flex;
+    flex-direction: column;
+    box-sizing:     border-box;
+    max-height:     100%;
+    background:     var(--lu-color-bg);
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size);
+    line-height:    var(--lu-line-height);
+    color:          var(--lu-color-text);
+    outline:        none;
+}
+
+.lu-menu--popup {
+    position:   fixed;
+    max-height: calc(100vh - 16px);
+}
+
+.lu-menu--sheet {
+    width:     100%;
+    max-width: 560px;
+    margin:    0 auto;
+}
+
+.lu-menu__title {
+    position:       relative;
+    flex:           none;
+    padding:        10px var(--lu-pad);
+    font-size:      var(--lu-font-size-small);
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-menu__top {
+    position:   relative;
+    flex:       none;
+    background: var(--lu-color-surface);
+}
+
+.lu-menu__items {
+    display:        flex;
+    flex-direction: column;
+    min-height:     0;
+    overflow-y:     auto;
+}
+
+.lu-menu__item {
+    position:    relative;
+    display:     flex;
+    align-items: center;
+    gap:         12px;
+    box-sizing:  border-box;
+    width:       100%;
+    min-height:  var(--lu-row);
+    padding:     6px var(--lu-pad);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+    text-align:  left;
+}
+
+.lu-menu__item:first-child > .lu-line--top { display: none; }
+
+.lu-menu__item:active:not(:disabled) { background: var(--lu-color-press); }
+
+.lu-menu__item:disabled { color: var(--lu-color-muted); }
+
+.lu-menu__item--danger { color: var(--lu-color-negative); }
+
+.lu-menu__icon {
+    display:     flex;
+    flex:        none;
+    align-items: center;
+}
+
+.lu-menu__label {
+    flex:          1 1 auto;
+    min-width:     0;
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+.lu-menu__hint {
+    flex:      none;
+    color:     var(--lu-color-muted);
+    font-size: var(--lu-font-size-small);
+}
+
+/* Выбор реакции: сетка, своя — залита акцентом. */
+.lu-react-pick {
+    display:               grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+.lu-react-pick__item {
+    position:        relative;
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    height:          40px;
+    font-size:       22px;
+    line-height:     1;
+}
+
+.lu-react-pick__item img {
+    display: block;
+    width:   24px;
+    height:  24px;
+}
+
+.lu-react-pick__item:active { background: var(--lu-color-press); }
+
+.lu-react-pick__item--mine { background: var(--lu-color-accent); }
+
+/* Флажок. */
+.lu-checkbox {
+    display:     inline-flex;
+    align-items: center;
+    gap:         10px;
+    min-height:  32px;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+    text-align:  left;
+}
+
+.lu-checkbox__box {
+    display:         flex;
+    flex:            none;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    width:           20px;
+    height:          20px;
+    border:          var(--lu-line) solid var(--lu-color-line);
+}
+
+.lu-checkbox--on .lu-checkbox__box {
+    border-color: var(--lu-color-accent);
+    background:   var(--lu-color-accent);
+    color:        var(--lu-color-on-accent);
+}
+
+.lu-checkbox:disabled { color: var(--lu-color-muted); }
+
+@media (hover: hover) {
+    .lu-menu__item:hover:not(:disabled),
+    .lu-react-pick__item:hover:not(.lu-react-pick__item--mine) {
+        background: var(--lu-color-press);
+    }
+
+    .lu-checkbox:hover:not(:disabled) .lu-checkbox__box { border-color: var(--lu-color-accent); }
+}
+
+[data-lu-density="desktop"] .lu-menu__item:hover:not(:disabled),
+[data-lu-density="desktop"] .lu-react-pick__item:hover:not(.lu-react-pick__item--mine) {
+    background: var(--lu-color-press);
+}
+
+/* Кнопка опасного действия (Button danger): красная заливка или красный текст. */
+.lu-button--danger { color: var(--lu-color-negative); }
+.lu-button--primary.lu-button--danger { color: var(--lu-color-on-fill); }
+.lu-button--primary.lu-button--danger .lu-button__fill { background: var(--lu-color-negative); }
+
+/* Панель кнопок-значков. */
+.lu-toolbar {
+    position:    relative;
+    display:     flex;
+    align-items: center;
+    box-sizing:  border-box;
+    padding:     2px;
+    background:  var(--lu-color-bg);
+}
+
+.lu-toolbar .lu-icon-button[aria-pressed="true"] {
+    background: var(--lu-color-line);
+    color:      var(--lu-color-bg);
+}
+/* ── Сайт: основа страницы, шапка, боковое меню, дерево, окошко у элемента ──────────── */
+
+/* Класс на <body> сайта: фон, шрифт и цвет текста библиотеки. */
+.lu-body {
+    margin:                   0;
+    background:               var(--lu-color-bg);
+    color:                    var(--lu-color-text);
+    font-family:              var(--lu-font);
+    font-size:                var(--lu-font-size);
+    line-height:              var(--lu-line-height);
+    color-scheme:             light;
+    overflow-y:               scroll; /* короткая и длинная страница — одной ширины, ничего не прыгает */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust:         100%;
+}
+
+[data-lu-theme="dark"] .lu-body { color-scheme: dark; }
+
+.lu-body ::selection {
+    background: var(--lu-color-accent);
+    color:      var(--lu-color-on-accent);
+}
+
+/* ── Ряд ── */
+
+.lu-row {
+    display:     flex;
+    flex-wrap:   wrap;
+    align-items: center;
+    gap:         8px;
+    min-width:   0;
+}
+
+.lu-row--nowrap      { flex-wrap: nowrap; }
+.lu-row--center      { justify-content: center; }
+.lu-row--end         { justify-content: flex-end; }
+.lu-row--between     { justify-content: space-between; }
+.lu-row--align-start { align-items: flex-start; }
+.lu-row--align-end   { align-items: flex-end; }
+
+.lu-spacer { flex: 1 1 0; }
+
+/* Поле в ряду делит место с соседями, но не растягивается во всю ширину широкого блока. */
+.lu-row > .lu-select,
+.lu-row > .lu-input { flex: 0 1 300px; min-width: 160px; }
+
+.lu-form {
+    display:        flex;
+    flex-direction: column;
+    gap:            12px;
+    min-width:      0;
+    margin:         0;
+}
+
+/* ── Шапка сайта: высота — кнопка и по 6px сверху и снизу ── */
+
+.lu-sitebar {
+    position:    relative;
+    display:     flex;
+    align-items: stretch;
+    box-sizing:  border-box;
+    min-height:  calc(var(--lu-control) + 12px);
+    font-family: var(--lu-font);
+    color:       var(--lu-color-text);
+}
+
+.lu-sitebar__before,
+.lu-sitebar__after {
+    position:    relative;
+    display:     flex;
+    flex:        none;
+    align-items: center;
+    gap:         6px;
+    padding:     0 6px;
+}
+
+.lu-sitebar__after { margin-left: auto; }
+
+/* Меню и так на экране — кнопка не нужна. */
+@media (min-width: 901px) {
+    .lu-sitebar__menu { display: none; }
+}
+
+.lu-sitebar__brand {
+    display:        flex;
+    align-items:    center;
+    min-width:      0;
+    padding:        0 var(--lu-pad);
+    font-family:    var(--lu-font-display);
+    font-size:      calc(var(--lu-font-size-title) + 1px);
+    font-weight:    600;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    white-space:    nowrap;
+}
+
+.lu-sitebar__brand > * {
+    overflow:        hidden;
+    text-overflow:   ellipsis;
+    color:           inherit;
+    text-decoration: none;
+}
+
+.lu-sitebar__nav {
+    position: relative;
+    display:  flex;
+    flex:     none;
+}
+
+.lu-sitebar__link {
+    display:        flex;
+    align-items:    center;
+    padding:        0 calc(var(--lu-pad) + 4px);
+    border-left:    var(--lu-line) solid var(--lu-color-grid);
+    font-size:      var(--lu-font-size-small);
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-sitebar__link:last-of-type { border-right: var(--lu-line) solid var(--lu-color-grid); }
+.lu-sitebar__link--active      { color: var(--lu-color-text); }
+.lu-sitebar__link:active       { background: var(--lu-color-press); }
+
+.lu-sitebar__marker {
+    position:   absolute;
+    z-index:    2;
+    bottom:     0;
+    left:       0;
+    height:     var(--lu-line-thick);
+    background: var(--lu-color-accent);
+    transition: transform var(--lu-move) var(--lu-ease), width var(--lu-move) var(--lu-ease);
+}
+
+@media (max-width: 720px) {
+    .lu-sitebar--links { flex-wrap: wrap; }
+
+    .lu-sitebar__brand { flex: 1 1 0; }
+
+    .lu-sitebar__before,
+    .lu-sitebar__brand,
+    .lu-sitebar__after { min-height: calc(var(--lu-control) + 12px); }
+
+    .lu-sitebar__nav {
+        order:      1;
+        width:      100%;
+        border-top: var(--lu-line) solid var(--lu-color-grid);
+    }
+
+    .lu-sitebar__link {
+        flex:            1 1 0;
+        justify-content: center;
+        min-height:      var(--lu-control);
+        padding:         0 8px;
+    }
+
+    .lu-sitebar__link:first-of-type { border-left: 0; }
+    .lu-sitebar__link:last-of-type  { border-right: 0; }
+}
+
+/* ── Меню слева, страница справа ── */
+
+.lu-sidelayout {
+    display:               grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    gap:                   var(--lu-gutter);
+    align-items:           start;
+    min-width:             0;
+}
+
+.lu-sidelayout__side {
+    position:       sticky;
+    top:            calc(env(safe-area-inset-top, 0px) + var(--lu-control) + 12px + 2 * var(--lu-gutter));
+    display:        flex;
+    flex-direction: column;
+    min-width:      0;
+    max-height:     calc(100vh - var(--lu-control) - 12px - 3 * var(--lu-gutter));
+}
+
+.lu-sidelayout__view {
+    flex:       0 1 auto;
+    min-height: 0;
+    overflow:   hidden;
+}
+
+/* Выше дерева: список веток раскрывается поверх него. */
+.lu-sidelayout__top {
+    position:       relative;
+    z-index:        1;
+    display:        flex;
+    flex:           none;
+    flex-direction: column;
+    gap:            8px;
+    padding:        var(--lu-pad);
+}
+
+/* Колесо мыши двигает меню шагами — сглаживаем. */
+.lu-sidelayout__inner { transition: transform 200ms ease-out; }
+
+.lu-sidelayout__head {
+    position:        relative;
+    display:         flex;
+    flex:            none;
+    align-items:     center;
+    justify-content: space-between;
+    min-height:      var(--lu-control);
+    padding:         0 var(--lu-pad);
+}
+
+.lu-sidelayout__title {
+    font-size:      var(--lu-font-size-small);
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+}
+
+.lu-sidelayout__close      { display: none; margin-right: calc(4px - var(--lu-pad)); }
+.lu-sidelayout__head--bare { display: none; }
+
+.lu-sidelayout__main {
+    display:        flex;
+    flex-direction: column;
+    gap:            var(--lu-gutter);
+    min-width:      0;
+}
+
+/* Узкий экран: меню — поверх страницы, прокручивается само. */
+@media (max-width: 900px) {
+    .lu-sidelayout { display: block; }
+
+    .lu-sidelayout__side { display: none; }
+
+    .lu-sidelayout--open .lu-sidelayout__side {
+        position:   fixed;
+        z-index:    900;
+        top:        0;
+        right:      0;
+        bottom:     0;
+        left:       0;
+        display:    flex;
+        box-sizing: border-box;
+        max-height: none;
+        padding:    env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+        background: var(--lu-color-bg);
+    }
+
+    .lu-sidelayout__view {
+        flex:                       1 1 auto;
+        overflow-y:                 auto;
+        overscroll-behavior:        contain;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .lu-sidelayout__inner      { transition: none; }
+    .lu-sidelayout__head--bare { display: flex; }
+    .lu-sidelayout__close      { display: block; }
+}
+
+/* ── Дерево ── */
+
+.lu-tree {
+    position:    relative;
+    padding:     6px 0;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: 1.35;
+    color:       var(--lu-color-text);
+}
+
+.lu-tree__row {
+    display:       flex;
+    align-items:   stretch;
+    box-sizing:    border-box;
+    min-height:    calc(var(--lu-row) - 6px);
+    padding-right: var(--lu-pad);
+    padding-left:  calc(4px + var(--lu-tree-depth, 0) * 14px);
+}
+
+.lu-tree__row--active {
+    background:  var(--lu-color-surface);
+    font-weight: 500;
+}
+
+.lu-tree__row--muted { color: var(--lu-color-secondary); }
+
+.lu-tree__toggle {
+    display:         flex;
+    flex:            none;
+    align-items:     center;
+    justify-content: center;
+    width:           24px;
+    color:           var(--lu-color-secondary);
+}
+
+.lu-tree__chevron       { transition: transform var(--lu-move) var(--lu-ease); }
+.lu-tree__chevron--open { transform: rotate(90deg); }
+
+.lu-tree__link {
+    display:     flex;
+    flex:        1 1 auto;
+    align-items: center;
+    gap:         9px;
+    min-width:   0;
+}
+
+.lu-tree__title {
+    min-width:     0;
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+}
+
+.lu-tree__after {
+    display:      flex;
+    flex:         none;
+    align-items:  center;
+    gap:          5px;
+    padding-left: 8px;
+}
+
+.lu-mark {
+    display: block;
+    flex:    none;
+}
+
+.lu-mark--accent { color: var(--lu-color-accent); }
+.lu-mark--muted  { color: var(--lu-color-muted); }
+
+/* ── Раскрывающаяся строка ── */
+
+.lu-disclosure {
+    position:    relative;
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    color:       var(--lu-color-text);
+}
+
+.lu-disclosure__head {
+    display:     flex;
+    flex-wrap:   wrap;
+    align-items: center;
+    min-height:  var(--lu-row);
+}
+
+.lu-disclosure__toggle {
+    display:     flex;
+    flex:        1 1 260px;
+    align-items: center;
+    gap:         10px;
+    box-sizing:  border-box;
+    min-width:   0;
+    min-height:  var(--lu-row);
+    padding:     8px var(--lu-pad);
+}
+
+.lu-disclosure__title {
+    min-width:     0;
+    overflow-wrap: anywhere;
+}
+
+.lu-disclosure__meta {
+    flex:        none;
+    font-size:   var(--lu-font-size-small);
+    white-space: nowrap;
+}
+
+.lu-disclosure__action {
+    display:     flex;
+    flex:        none;
+    gap:         8px;
+    margin-left: auto;
+    padding:     4px var(--lu-pad) 4px 0;
+}
+
+.lu-disclosure__body { position: relative; }
+
+/* ── Окошко у элемента, меню команд ── */
+
+.lu-flyout {
+    position:    fixed;
+    z-index:     25;
+    box-sizing:  border-box;
+    max-width:   420px;
+    max-width:   min(420px, calc(100vw - 16px));
+    padding:     var(--lu-pad);
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+}
+
+.lu-flyout > * + *:not(.lu-line) { margin-top: 10px; }
+
+/* Правка текста — во всю возможную ширину окошка, а не по ширине кнопок. */
+.lu-flyout > .lu-textarea { width: min(420px - 2 * var(--lu-pad), 100vw - 16px - 2 * var(--lu-pad)); }
+
+.lu-command {
+    position:    fixed;
+    z-index:     1050;
+    min-width:   220px;
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: var(--lu-line-height);
+    color:       var(--lu-color-text);
+}
+
+.lu-command__list {
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+}
+
+.lu-command__item {
+    display:     flex;
+    align-items: center;
+    gap:         12px;
+    min-height:  var(--lu-control);
+    padding:     0 var(--lu-pad);
+    cursor:      pointer;
+}
+
+.lu-command__item--active,
+.lu-command__item:hover { background: var(--lu-color-press); }
+
+.lu-command__icon {
+    display:         flex;
+    flex:            none;
+    justify-content: center;
+    width:           28px;
+    font-size:       var(--lu-font-size-small);
+    font-weight:     500;
+    color:           var(--lu-color-secondary);
+}
+
+/* ── Заглушка со значком и заголовком, заметка с кнопкой ── */
+
+.lu-placeholder__text {
+    display:        flex;
+    flex-direction: column;
+    align-items:    center;
+    gap:            10px;
+    max-width:      52ch;
+}
+
+.lu-placeholder__heading {
+    margin:      0;
+    font-size:   var(--lu-font-size-title);
+    font-weight: 500;
+    line-height: 1.3;
+    color:       var(--lu-color-text);
+}
+
+.lu-note--action {
+    display:     flex;
+    flex-wrap:   wrap;
+    align-items: center;
+    gap:         8px 16px;
+}
+
+.lu-note__text { flex: 1 1 200px; min-width: 0; }
+
+/* Цвет заметки — только у её линии, не у рамки кнопки. */
+.lu-note--action .lu-button .lu-line { background: var(--lu-color-grid); }
+
+.lu-cell--roomy {
+    gap:     20px;
+    padding: 28px 32px 36px;
+}
+
+@media (max-width: 900px) {
+    .lu-cell--roomy { padding: 20px var(--lu-pad) 28px; }
+}
+
+.lu-tag--negative {
+    border-color: var(--lu-color-negative);
+    color:        var(--lu-color-negative);
+}
+
+/* ── Наведение, «уменьшить движение» ── */
+
+@media (hover: hover) {
+    .lu-sitebar__link:hover,
+    .lu-tree__row:hover,
+    .lu-disclosure__toggle:hover { background: var(--lu-color-press); }
+
+    .lu-tree__toggle:hover { color: var(--lu-color-text); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lu-sitebar__marker,
+    .lu-tree__chevron,
+    .lu-sidelayout__inner { transition: none; }
+}
+/* ── Документы: текст, код, изменения, просмотр во весь экран, правка на месте ─────────
+ * Зелёный и красный здесь — только «добавлено / удалено»; выделение — по-прежнему оранжевое. */
+
+:root {
+    --lu-color-positive:      #1C7A3E;
+    --lu-color-positive-soft: rgba(28, 122, 62, 0.14);
+    --lu-color-negative-soft: rgba(208, 52, 44, 0.11);
+    --lu-color-accent-text:   #AD4205; /* оранжевый для мелкого текста: у акцента на светлом мало контраста */
+
+    /* Код — в привычных цветах редактора, а не в цветах сайта. */
+    --lu-code-text:           #1F1F1F;
+    --lu-code-keyword:        #0000FF;
+    --lu-code-type:           #267F99;
+    --lu-code-function:       #795E26;
+    --lu-code-variable:       #001080;
+    --lu-code-string:         #A31515;
+    --lu-code-number:         #098658;
+    --lu-code-comment:        #008000;
+}
+
+[data-lu-theme="dark"] {
+    --lu-color-positive:      #63C987;
+    --lu-color-positive-soft: rgba(99, 201, 135, 0.16);
+    --lu-color-negative-soft: rgba(255, 107, 94, 0.15);
+    --lu-color-accent-text:   #FF8D4D;
+
+    --lu-code-text:           #D4D4D4;
+    --lu-code-keyword:        #569CD6;
+    --lu-code-type:           #4EC9B0;
+    --lu-code-function:       #DCDCAA;
+    --lu-code-variable:       #9CDCFE;
+    --lu-code-string:         #CE9178;
+    --lu-code-number:         #B5CEA8;
+    --lu-code-comment:        #6A9955;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-lu-theme]) {
+        --lu-color-positive:      #63C987;
+        --lu-color-positive-soft: rgba(99, 201, 135, 0.16);
+        --lu-color-negative-soft: rgba(255, 107, 94, 0.15);
+        --lu-color-accent-text:   #FF8D4D;
+
+        --lu-code-text:           #D4D4D4;
+        --lu-code-keyword:        #569CD6;
+        --lu-code-type:           #4EC9B0;
+        --lu-code-function:       #DCDCAA;
+        --lu-code-variable:       #9CDCFE;
+        --lu-code-string:         #CE9178;
+        --lu-code-number:         #B5CEA8;
+        --lu-code-comment:        #6A9955;
+    }
+}
+
+/* ── Текст документа ── */
+
+.lu-prose {
+    min-width:     0;
+    font-family:   var(--lu-font);
+    font-size:     14px;
+    font-size:     max(14px, calc(var(--lu-font-size) + 1px));
+    line-height:   1.7;
+    color:         var(--lu-color-text);
+    overflow-wrap: anywhere;
+}
+
+.lu-prose > *:first-child { margin-top: 0; }
+.lu-prose > *:last-child  { margin-bottom: 0; }
+
+/* Переход по ссылке на заголовок: он встаёт под закреплённой шапкой сайта, а не за ней. */
+.lu-prose h1,
+.lu-prose h2,
+.lu-prose h3,
+.lu-prose h4,
+.lu-prose h5,
+.lu-prose h6 {
+    font-weight:       500;
+    line-height:       1.3;
+    scroll-margin-top: calc(var(--lu-control) + 12px + 3 * var(--lu-gutter));
+}
+
+.lu-prose h1 {
+    margin:         0 0 24px;
+    font-family:    var(--lu-font-display);
+    font-size:      34px;
+    font-weight:    600;
+    line-height:    1.08;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+}
+
+.lu-prose h2 {
+    margin:      40px 0 14px;
+    padding-top: 20px;
+    border-top:  var(--lu-line) solid var(--lu-color-grid);
+    font-size:   1.35em;
+}
+
+.lu-prose h2::before {
+    content:        '';
+    display:        inline-block;
+    width:          8px;
+    height:         8px;
+    margin-right:   12px;
+    background:     var(--lu-color-accent);
+    vertical-align: 0.12em;
+}
+
+/* Первый раздел документа — без линии: сверху уже линия блока. */
+.lu-prose > h2:first-child {
+    padding-top: 0;
+    border-top:  0;
+}
+
+.lu-prose h3 {
+    margin:    30px 0 10px;
+    font-size: 1.12em;
+}
+
+.lu-prose h4,
+.lu-prose h5,
+.lu-prose h6 {
+    margin:         24px 0 8px;
+    font-size:      0.88em;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+}
+
+.lu-prose h5,
+.lu-prose h6 { color: var(--lu-color-secondary); }
+
+.lu-prose p,
+.lu-prose ul,
+.lu-prose ol,
+.lu-prose blockquote { max-width: 84ch; }
+
+.lu-prose p { margin: 0 0 16px; }
+
+.lu-prose strong,
+.lu-prose b { font-weight: 500; }
+
+.lu-prose ul,
+.lu-prose ol {
+    margin:       0 0 16px;
+    padding-left: 28px;
+}
+
+.lu-prose ul         { list-style: square; }
+.lu-prose li         { margin: 4px 0; }
+.lu-prose li::marker { color: var(--lu-color-secondary); }
+
+.lu-prose li > ul,
+.lu-prose li > ol { margin-bottom: 0; }
+
+.lu-prose a {
+    color:                     inherit;
+    text-decoration:           underline;
+    text-decoration-color:     var(--lu-color-accent);
+    text-decoration-thickness: 1px;
+    text-underline-offset:     3px;
+}
+
+.lu-prose a:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: 2px;
+}
+
+.lu-prose blockquote {
+    margin:      0 0 16px;
+    padding:     2px 0 2px 16px;
+    border-left: var(--lu-line-thick) solid var(--lu-color-line);
+    color:       var(--lu-color-secondary);
+}
+
+.lu-prose blockquote > *:last-child,
+.lu-prose li > p:last-child { margin-bottom: 0; }
+
+.lu-prose hr {
+    height:     var(--lu-line);
+    margin:     32px 0;
+    border:     0;
+    background: var(--lu-color-grid);
+}
+
+.lu-prose img {
+    display:    block;
+    box-sizing: border-box;
+    max-width:  100%;
+    height:     auto;
+    margin:     8px 0 16px;
+    border:     var(--lu-line) solid var(--lu-color-grid);
+}
+
+/* Таблица — по содержимому, не шире текста; слишком широкая прокручивается внутри себя. Слова в ячейках
+   не рвутся («1.12.5» остаётся целым). */
+.lu-prose table {
+    display:         block;
+    width:           -moz-fit-content;
+    width:           fit-content;
+    max-width:       100%;
+    margin:          0 0 20px;
+    overflow-x:      auto;
+    border-collapse: collapse;
+    font-size:       0.93em;
+    line-height:     1.55;
+}
+
+.lu-prose th,
+.lu-prose td {
+    padding:        8px 12px;
+    border:         var(--lu-line) solid var(--lu-color-grid);
+    text-align:     left;
+    vertical-align: top;
+    overflow-wrap:  normal;
+}
+
+.lu-prose th {
+    background:     var(--lu-color-surface);
+    font-size:      0.86em;
+    font-weight:    500;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+}
+
+.lu-code-inline,
+.lu-prose code {
+    padding:       1px 4px;
+    background:    var(--lu-color-press);
+    font-family:   var(--lu-font);
+    font-size:     0.94em;
+    overflow-wrap: anywhere;
+}
+
+/* Код без своего компонента: правится на месте или внутри него правка. */
+.lu-prose pre {
+    margin:      0 0 20px;
+    padding:     12px var(--lu-pad);
+    border:      var(--lu-line) solid var(--lu-color-grid);
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   0.93em;
+    line-height: 1.6;
+    white-space: pre-wrap;
+}
+
+.lu-prose pre code {
+    padding:    0;
+    background: none;
+    font-size:  inherit;
+}
+
+.lu-highlight {
+    background: var(--lu-color-accent);
+    color:      var(--lu-color-on-accent);
+}
+
+/* ── Правки в тексте ── */
+
+.lu-prose ins {
+    background:                   var(--lu-color-positive-soft);
+    color:                        var(--lu-color-positive);
+    text-decoration:              none;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break:         clone;
+}
+
+.lu-prose del {
+    background:                   var(--lu-color-negative-soft);
+    color:                        var(--lu-color-secondary);
+    text-decoration:              line-through;
+    text-decoration-color:        var(--lu-color-negative);
+    -webkit-box-decoration-break: clone;
+    box-decoration-break:         clone;
+}
+
+.lu-change { cursor: pointer; }
+
+.lu-prose p.lu-change--add,
+.lu-prose p.lu-change--del,
+.lu-prose div.lu-change--add,
+.lu-prose div.lu-change--del {
+    margin:      0 0 16px;
+    padding:     10px 14px;
+    border-left: var(--lu-line-thick) solid var(--lu-color-positive);
+    background:  var(--lu-color-positive-soft);
+}
+
+.lu-prose p.lu-change--del,
+.lu-prose div.lu-change--del {
+    border-left-color:     var(--lu-color-negative);
+    background:            var(--lu-color-negative-soft);
+    color:                 var(--lu-color-secondary);
+    text-decoration:       line-through;
+    text-decoration-color: var(--lu-color-negative);
+}
+
+.lu-change > *:first-child { margin-top: 0; }
+.lu-change > *:last-child  { margin-bottom: 0; }
+
+.lu-prose tr.lu-change--add td { background: var(--lu-color-positive-soft); }
+
+.lu-prose tr.lu-change--del td {
+    background:            var(--lu-color-negative-soft);
+    color:                 var(--lu-color-secondary);
+    text-decoration:       line-through;
+    text-decoration-color: var(--lu-color-negative);
+}
+
+.lu-prose .lu-change--active {
+    outline:        var(--lu-line-thick) solid var(--lu-color-accent);
+    outline-offset: 1px;
+}
+
+/* ── Блок кода ── */
+
+.lu-code {
+    position:   relative;
+    min-width:  0;
+    margin:     0 0 20px;
+    background: var(--lu-color-surface);
+}
+
+.lu-code__head {
+    position:        relative;
+    display:         flex;
+    align-items:     center;
+    justify-content: space-between;
+    min-height:      30px;
+    padding-left:    var(--lu-pad);
+}
+
+.lu-code__lang {
+    font-family:    var(--lu-font);
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-code__head .lu-icon-button {
+    width:  36px;
+    height: 30px;
+}
+
+.lu-code__body,
+.lu-prose .lu-code__body {
+    margin:      0;
+    padding:     12px var(--lu-pad);
+    overflow-x:  auto;
+    border:      0;
+    background:  none;
+    font-family: var(--lu-font);
+    font-size:   13px;
+    line-height: 1.6;
+    color:       var(--lu-code-text);
+    white-space: pre;
+}
+
+.lu-code__body code,
+.lu-prose .lu-code__body code {
+    padding:       0;
+    background:    none;
+    font:          inherit;
+    overflow-wrap: normal;
+}
+
+.lu-code .hljs-keyword,
+.lu-code .hljs-literal,
+.lu-code .hljs-selector-tag,
+.lu-code .hljs-name,
+.lu-code .hljs-tag,
+.lu-code .hljs-meta { color: var(--lu-code-keyword); }
+
+.lu-code .hljs-type,
+.lu-code .hljs-built_in,
+.lu-code .hljs-title,
+.lu-code .hljs-section,
+.lu-code .hljs-selector-class,
+.lu-code .hljs-selector-id { color: var(--lu-code-type); }
+
+.lu-code .hljs-title.function_ { color: var(--lu-code-function); }
+
+.lu-code .hljs-variable,
+.lu-code .hljs-template-variable,
+.lu-code .hljs-attr,
+.lu-code .hljs-attribute,
+.lu-code .hljs-property,
+.lu-code .hljs-params,
+.lu-code .hljs-symbol { color: var(--lu-code-variable); }
+
+.lu-code .hljs-string,
+.lu-code .hljs-regexp,
+.lu-code .hljs-link,
+.lu-code .hljs-char { color: var(--lu-code-string); }
+
+.lu-code .hljs-number,
+.lu-code .hljs-bullet { color: var(--lu-code-number); }
+
+.lu-code .hljs-comment,
+.lu-code .hljs-quote,
+.lu-code .hljs-doctag { color: var(--lu-code-comment); }
+
+.lu-code .hljs-subst { color: var(--lu-code-text); }
+
+.lu-code .hljs-addition { color: var(--lu-color-positive); }
+
+.lu-code .hljs-deletion { color: var(--lu-color-negative); }
+
+.lu-code .hljs-strong { font-weight: 500; }
+
+/* Прокрутка здесь только вбок — место под вертикальную полосу (.lu-scroll) не нужно. */
+.lu-code__body,
+.lu-diff { scrollbar-gutter: auto; }
+
+/* ── Построчные изменения ── */
+
+.lu-diff {
+    margin:      0;
+    padding:     8px 0;
+    overflow-x:  auto;
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size);
+    line-height: 1.6;
+    color:       var(--lu-color-secondary);
+    white-space: pre;
+}
+
+/* Заливка строки — во всю ширину самой длинной, а не только видимой части. */
+.lu-diff__lines {
+    display:     inline-block;
+    min-width:   100%;
+    font-family: inherit;
+}
+
+.lu-diff__line {
+    display: block;
+    padding: 0 var(--lu-pad);
+}
+
+.lu-diff__line--add {
+    background: var(--lu-color-positive-soft);
+    color:      var(--lu-color-positive);
+}
+
+.lu-diff__line--del {
+    background: var(--lu-color-negative-soft);
+    color:      var(--lu-color-negative);
+}
+
+.lu-diff__line--hunk { color: var(--lu-color-muted); }
+
+.lu-diffcount__add { color: var(--lu-color-positive); }
+.lu-diffcount__del { color: var(--lu-color-negative); }
+
+/* ── Схема в тексте и просмотр во весь экран ── */
+
+.lu-zoomable {
+    position:   relative;
+    margin:     0 0 20px;
+    background: var(--lu-color-surface);
+}
+
+.lu-zoomable__open {
+    display:    block;
+    box-sizing: border-box;
+    width:      100%;
+    padding:    var(--lu-pad);
+    cursor:     zoom-in;
+}
+
+.lu-zoomable__figure {
+    display:         flex;
+    justify-content: center;
+}
+
+.lu-zoomable__figure svg {
+    max-width: 100%;
+    height:    auto;
+}
+
+.lu-lightbox {
+    position:   fixed;
+    top:        0;
+    right:      0;
+    bottom:     0;
+    left:       0;
+    z-index:    1000;
+    outline:    none;
+    background: var(--lu-color-surface);
+}
+
+.lu-lightbox__stage {
+    position:            absolute;
+    top:                 0;
+    right:               0;
+    bottom:              0;
+    left:                0;
+    overflow:            hidden;
+    cursor:              grab;
+    touch-action:        none;
+    -webkit-user-select: none;
+    user-select:         none;
+}
+
+.lu-lightbox__stage--drag { cursor: grabbing; }
+
+.lu-lightbox__content {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    box-sizing:      border-box;
+    width:           100%;
+    height:          100%;
+    padding:         calc(var(--lu-control) + 2 * var(--lu-gutter)) var(--lu-gutter) var(--lu-gutter);
+}
+
+.lu-lightbox__figure {
+    width:  100%;
+    height: 100%;
+}
+
+/* Размеры, которые генератор схемы записал в сам SVG, не нужны: он занимает весь экран. */
+.lu-lightbox__figure svg {
+    width:     100% !important;
+    max-width: none !important;
+    height:    100% !important;
+}
+
+.lu-lightbox__bar {
+    position:    absolute;
+    top:         calc(env(safe-area-inset-top, 0px) + var(--lu-gutter));
+    right:       var(--lu-gutter);
+    display:     flex;
+    align-items: center;
+    padding:     2px;
+    background:  var(--lu-color-bg);
+    font-family: var(--lu-font);
+    color:       var(--lu-color-text);
+}
+
+.lu-lightbox__zoom {
+    min-width:  48px;
+    font-size:  var(--lu-font-size-small);
+    text-align: center;
+}
+
+/* ── Правка на месте ── */
+
+.lu-editable {
+    position: relative;
+    outline:  none;
+}
+
+/* Линия слева — в поле ячейки: сам текст не сдвигается. */
+.lu-editable:hover::after,
+.lu-editable:focus::after {
+    content:        '';
+    position:       absolute;
+    top:            0;
+    bottom:         0;
+    left:           -8px;
+    width:          var(--lu-line-thick);
+    background:     var(--lu-color-grid);
+    pointer-events: none;
+}
+
+.lu-editable:focus::after { background: var(--lu-color-accent); }
+
+.lu-editable:empty::before {
+    content:        attr(data-placeholder);
+    color:          var(--lu-color-muted);
+    pointer-events: none;
+}
+
+.lu-tagsinput {
+    display:     flex;
+    flex-wrap:   wrap;
+    align-items: center;
+    gap:         6px;
+}
+
+.lu-tagsinput__tag {
+    display:        inline-flex;
+    align-items:    center;
+    gap:            2px;
+    padding-right:  0;
+    text-transform: none;
+}
+
+.lu-tagsinput__remove {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    width:           20px;
+    height:          18px;
+}
+
+.lu-tagsinput__input {
+    width:         88px;
+    padding:       2px 0;
+    border:        0;
+    border-bottom: var(--lu-line) solid var(--lu-color-line);
+    border-radius: 0;
+    outline:       none;
+    background:    none;
+    font-family:   var(--lu-font);
+    font-size:     var(--lu-input-font-size);
+    color:         var(--lu-color-text);
+}
+
+.lu-tagsinput__input:focus        { border-bottom-color: var(--lu-color-accent); }
+.lu-tagsinput__input::placeholder { color: var(--lu-color-muted); }
+
+@media (hover: hover) {
+    .lu-prose a:hover { color: var(--lu-color-accent-text); }
+
+    .lu-prose .lu-change:not(.lu-change--active):hover {
+        outline:        var(--lu-line) solid var(--lu-color-accent);
+        outline-offset: 1px;
+    }
+
+    .lu-tagsinput__remove:hover { color: var(--lu-color-negative); }
+}
+
+@media (max-width: 720px) {
+    .lu-prose h1 { font-size: 26px; }
+
+    /* Шапка сайта на узком экране — в две строки. */
+    .lu-prose h1,
+    .lu-prose h2,
+    .lu-prose h3,
+    .lu-prose h4,
+    .lu-prose h5,
+    .lu-prose h6 {
+        scroll-margin-top: calc(2 * var(--lu-control) + 12px + 3 * var(--lu-gutter));
+    }
+}
+/*
+ * Каталог: сетка карточек (TileGrid, Tile), фильтр-чипы (FilterChips), боковая панель (SidePanel),
+ * список свойств (PropList), разбивка по долям (Breakdown). Те же правила, что в line-ui.css: только прямые линии,
+ * без скруглений, теней, градиентов и анимаций появления.
+ */
+
+/* ── Сетка карточек ──────────────────────────────────────────────────────────────── */
+
+.lu-tile-grid {
+    position:   relative;
+    box-sizing: border-box;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    background: var(--lu-color-bg);
+    overscroll-behavior: contain;
+}
+
+.lu-tile-grid:focus {
+    outline: none;
+}
+
+.lu-tile-grid:focus-visible {
+    outline:        var(--lu-line-thick) solid var(--lu-color-line);
+    outline-offset: -2px;
+}
+
+.lu-tile-grid__body {
+    position:   relative;
+    background: var(--lu-color-grid);
+}
+
+.lu-tile-grid__row {
+    position:   absolute;
+    left:       var(--lu-line);
+    right:      var(--lu-line);
+    display:    grid;
+    gap:        var(--lu-line);
+}
+
+.lu-tile-grid__cell {
+    position:   relative;
+    min-width:  0;
+    overflow:   hidden;
+    cursor:     pointer;
+    background: var(--lu-color-surface);
+}
+
+.lu-tile-grid__filler {
+    background: var(--lu-color-bg);
+}
+
+.lu-tile-grid__empty {
+    padding: 40px var(--lu-pad);
+    color:   var(--lu-color-secondary);
+}
+
+/* ── Карточка ───────────────────────────────────────────────────────────────────── */
+
+.lu-tile {
+    position:       relative;
+    display:        flex;
+    flex-direction: column;
+    box-sizing:     border-box;
+    height:         100%;
+    min-width:      0;
+    background:     var(--lu-color-surface);
+    font-family:    var(--lu-font);
+    color:          var(--lu-color-text);
+}
+
+.lu-tile__media {
+    position:        relative;
+    flex:            1 1 auto;
+    min-height:      0;
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    padding:         8px;
+    border-bottom:   var(--lu-line) solid var(--lu-color-grid);
+    background:      var(--lu-color-bg);
+    overflow:        hidden;
+}
+
+.lu-tile__media img {
+    display:    block;
+    max-width:  100%;
+    max-height: 100%;
+    object-fit: contain;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.lu-tile__placeholder {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    color:           var(--lu-color-muted);
+    font-size:       var(--lu-font-size-small);
+    letter-spacing:  var(--lu-label-spacing);
+    text-transform:  uppercase;
+}
+
+.lu-tile__badge {
+    position: absolute;
+    top:      6px;
+    right:    6px;
+}
+
+.lu-tile__text {
+    flex:       none;
+    padding:    6px 8px 7px;
+    min-width:  0;
+}
+
+.lu-tile__title {
+    overflow:      hidden;
+    white-space:   nowrap;
+    text-overflow: ellipsis;
+    font-size:     var(--lu-font-size-small);
+    line-height:   1.35;
+}
+
+.lu-tile__meta {
+    overflow:      hidden;
+    white-space:   nowrap;
+    text-overflow: ellipsis;
+    font-size:     10px;
+    line-height:   1.35;
+    color:         var(--lu-color-secondary);
+}
+
+.lu-tile__tags {
+    display:     flex;
+    flex-wrap:   nowrap;
+    gap:         4px;
+    margin-top:  4px;
+    overflow:    hidden;
+    height:      18px;
+}
+
+.lu-tile__tags .lu-tag {
+    flex:        none;
+    white-space: nowrap;
+}
+
+.lu-tile--dim .lu-tile__media img {
+    opacity: 0.45;
+}
+
+.lu-tile--dim .lu-tile__title {
+    color: var(--lu-color-secondary);
+}
+
+.lu-tile--selected .lu-tile__media {
+    background: var(--lu-color-surface);
+}
+
+@media (hover: hover) {
+    .lu-tile-grid__cell:hover .lu-tile__media { background: var(--lu-color-surface); }
+    .lu-chip:hover:not(.lu-chip--on) { background: var(--lu-color-press); }
+    .lu-breakdown__row:hover:not(.lu-breakdown__row--on) { background: var(--lu-color-press); }
+}
+
+[data-lu-density="desktop"] .lu-tile-grid__cell:hover .lu-tile__media { background: var(--lu-color-surface); }
+[data-lu-density="desktop"] .lu-chip:hover:not(.lu-chip--on) { background: var(--lu-color-press); }
+[data-lu-density="desktop"] .lu-breakdown__row:hover:not(.lu-breakdown__row--on) { background: var(--lu-color-press); }
+
+/* ── Фильтр-чипы ─────────────────────────────────────────────────────────────────── */
+
+.lu-chips {
+    display:     flex;
+    flex-wrap:   wrap;
+    align-items: center;
+    gap:         4px;
+}
+
+.lu-chips__label {
+    margin-right:   4px;
+    font-size:      var(--lu-font-size-small);
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-chip {
+    display:     inline-flex;
+    align-items: baseline;
+    gap:         6px;
+    box-sizing:  border-box;
+    min-height:  26px;
+    padding:     3px 8px;
+    border:      var(--lu-line) solid var(--lu-color-grid);
+    background:  var(--lu-color-surface);
+    font-family: var(--lu-font);
+    font-size:   var(--lu-font-size-small);
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
+.lu-chip__count {
+    color:              var(--lu-color-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.lu-chip--on {
+    border-color: var(--lu-color-line);
+    background:   var(--lu-color-line);
+    color:        var(--lu-color-on-fill);
+}
+
+.lu-chip--on .lu-chip__count {
+    color: var(--lu-color-accent);
+}
+
+.lu-chip--dim {
+    color: var(--lu-color-muted);
+}
+
+.lu-chip--dim .lu-chip__count {
+    color: var(--lu-color-muted);
+}
+
+.lu-chip--on:focus-visible {
+    outline-color: var(--lu-color-on-fill);
+}
+
+/* ── Боковая панель ──────────────────────────────────────────────────────────────── */
+
+.lu-side-panel {
+    display:        flex;
+    flex-direction: column;
+    box-sizing:     border-box;
+    width:          var(--lu-side-width, 380px);
+    flex:           none;
+    min-height:     0;
+    border-left:    var(--lu-line) solid var(--lu-color-grid);
+    background:     var(--lu-color-surface);
+    font-family:    var(--lu-font);
+    color:          var(--lu-color-text);
+}
+
+.lu-side-panel__head {
+    display:       flex;
+    align-items:   flex-start;
+    gap:           8px;
+    flex:          none;
+    padding:       10px 4px 10px var(--lu-pad);
+    border-bottom: var(--lu-line) solid var(--lu-color-grid);
+}
+
+.lu-side-panel__titles {
+    flex:      1 1 auto;
+    min-width: 0;
+    padding-top: 4px;
+}
+
+.lu-side-panel__title {
+    font-size:     var(--lu-font-size-title);
+    line-height:   1.3;
+    overflow-wrap: anywhere;
+}
+
+.lu-side-panel__subtitle {
+    margin-top:    2px;
+    font-size:     var(--lu-font-size-small);
+    color:         var(--lu-color-secondary);
+    overflow-wrap: anywhere;
+}
+
+.lu-side-panel__body {
+    flex:       1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.lu-side-panel__media {
+    display:         flex;
+    align-items:     center;
+    justify-content: center;
+    padding:         12px;
+    border-bottom:   var(--lu-line) solid var(--lu-color-grid);
+    background:      var(--lu-color-bg);
+}
+
+.lu-side-panel__media img {
+    display:    block;
+    max-width:  100%;
+    max-height: 320px;
+    object-fit: contain;
+}
+
+.lu-side-panel__foot {
+    display:    flex;
+    flex-wrap:  wrap;
+    gap:        8px;
+    flex:       none;
+    padding:    10px var(--lu-pad);
+    border-top: var(--lu-line) solid var(--lu-color-grid);
+}
+
+@media (max-width: 720px) {
+    .lu-side-panel {
+        position:    fixed;
+        top:         0;
+        right:       0;
+        bottom:      0;
+        left:        0;
+        z-index:     20;
+        width:       auto;
+        border-left: 0;
+    }
+}
+
+/* ── Список свойств ─────────────────────────────────────────────────────────────── */
+
+.lu-props {
+    margin: 0;
+}
+
+.lu-props__row {
+    display:               grid;
+    grid-template-columns: var(--lu-props-label, 36%) minmax(0, 1fr);
+    gap:                   10px;
+    padding:               6px var(--lu-pad);
+    border-bottom:         var(--lu-line) solid var(--lu-color-grid);
+}
+
+.lu-props__label {
+    margin:         0;
+    padding-top:    1px;
+    font-size:      10px;
+    line-height:    1.5;
+    letter-spacing: var(--lu-label-spacing);
+    text-transform: uppercase;
+    color:          var(--lu-color-secondary);
+}
+
+.lu-props__value {
+    margin:      0;
+    min-width:   0;
+    font-size:   var(--lu-font-size-small);
+    line-height: 1.5;
+}
+
+.lu-props__value--mono {
+    overflow-wrap: anywhere;
+    word-break:    break-all;
+}
+
+/* ── Разбивка по долям ─────────────────────────────────────────────────────────── */
+
+.lu-breakdown {
+    display:        flex;
+    flex-direction: column;
+}
+
+.lu-breakdown__row {
+    position:              relative;
+    display:               grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(40px, 1fr) auto;
+    align-items:           center;
+    gap:                   10px;
+    box-sizing:            border-box;
+    width:                 100%;
+    min-height:            26px;
+    padding:               2px 8px 2px 10px;
+    font-family:           var(--lu-font);
+    font-size:             var(--lu-font-size-small);
+    text-align:            left;
+    color:                 var(--lu-color-text);
+}
+
+.lu-breakdown__row--on {
+    background: var(--lu-color-press);
+}
+
+.lu-breakdown__row--on::before {
+    content:    '';
+    position:   absolute;
+    top:        3px;
+    bottom:     3px;
+    left:       0;
+    width:      var(--lu-line-thick);
+    background: var(--lu-color-accent);
+}
+
+.lu-breakdown__label {
+    overflow:      hidden;
+    white-space:   nowrap;
+    text-overflow: ellipsis;
+}
+
+.lu-breakdown__bar {
+    position:   relative;
+    display:    block;
+    height:     6px;
+    border-bottom: var(--lu-line) solid var(--lu-color-grid);
+}
+
+.lu-breakdown__fill {
+    position:   absolute;
+    left:       0;
+    top:        0;
+    bottom:     0;
+    display:    block;
+    background: var(--lu-color-secondary);
+}
+
+.lu-breakdown__part {
+    position:   absolute;
+    left:       0;
+    top:        0;
+    bottom:     0;
+    display:    block;
+    background: var(--lu-color-accent);
+}
+
+.lu-breakdown__count {
+    min-width:            6ch;
+    text-align:           right;
+    font-variant-numeric: tabular-nums;
+}
+
+.lu-breakdown__part-count {
+    color: var(--lu-color-accent);
+}
+/* ModelViewer — 3D-просмотр (line-ui/viewer). Рамки и подписи — как у остальных частей: только линии. */
+.lu-viewer {
+    position: relative;
+    width: 100%;
+    background: var(--lu-color-surface);
+    border: var(--lu-line) solid var(--lu-color-line);
+    overflow: hidden;
+    touch-action: none;
+}
+
+.lu-viewer__canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    outline: none;
+    cursor: grab;
+}
+
+.lu-viewer__canvas:active {
+    cursor: grabbing;
+}
+
+.lu-viewer__status {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 6px var(--lu-pad);
+    font: var(--lu-font-size-small) var(--lu-font);
+    color: var(--lu-color-secondary);
+    pointer-events: none;
+}
+
+.lu-viewer__status--error {
+    color: var(--lu-color-negative);
+}
+
+/* линия загрузки по нижнему краю: оранжевый отрезок едет слева направо */
+.lu-viewer__bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    width: 30%;
+    height: var(--lu-line-thick);
+    background: var(--lu-color-accent);
+    animation: lu-viewer-bar 1.1s linear infinite;
+}
+
+@keyframes lu-viewer-bar {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(340%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lu-viewer__bar { animation: none; width: 100%; }
+}
+
+.lu-viewer__overlay {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: flex;
+    gap: 0;
+    padding: 0 6px;
+    background: var(--lu-color-bg);
+    border-left: var(--lu-line) solid var(--lu-color-line);
+    border-bottom: var(--lu-line) solid var(--lu-color-line);
+}

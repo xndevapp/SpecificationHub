@@ -1,31 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { serializeDoc, type DiffFile } from "@spec/core";
+import {
+  Block,
+  Button,
+  Cell,
+  Code,
+  DiffCount,
+  DiffView,
+  Disclosure,
+  IconCheck,
+  Loader,
+  Placeholder,
+  Row,
+  Select,
+  Spacer,
+  Tag,
+} from "line-ui";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { keepIfSame, useLiveChanges } from "../live";
 import { useToast } from "../toast";
-
-function DiffPatch({ patch }: { patch: string }) {
-  const lines = patch.split("\n");
-  const firstHunk = lines.findIndex((l) => l.startsWith("@@"));
-  const body = firstHunk >= 0 ? lines.slice(firstHunk) : lines;
-  return (
-    <pre className="patch">
-      {body.map((line, i) => {
-        let cls = "";
-        if (line.startsWith("+") && !line.startsWith("+++")) cls = "l-add";
-        else if (line.startsWith("-") && !line.startsWith("---")) cls = "l-del";
-        else if (line.startsWith("@@")) cls = "l-hunk";
-        return (
-          <span key={i} className={cls}>
-            {line || " "}
-            {"\n"}
-          </span>
-        );
-      })}
-    </pre>
-  );
-}
 
 export function AdminDiff() {
   const { authed } = useAuth();
@@ -105,7 +99,7 @@ export function AdminDiff() {
       await acceptOne(path, status);
       toast.show(
         <>
-          Accepted <code>{path}</code> into <code>{base}</code>
+          Accepted <Code>{path}</Code> into <Code>{base}</Code>
         </>,
       );
       await run(true);
@@ -129,8 +123,8 @@ export function AdminDiff() {
       const r = await api.acceptAll(base, branch, `Accept all changes from ${branch}`);
       toast.show(
         <>
-          Accepted {r.count} document{r.count === 1 ? "" : "s"} from <code>{branch}</code> into{" "}
-          <code>{base}</code>
+          Accepted {r.count} document{r.count === 1 ? "" : "s"} from <Code>{branch}</Code> into{" "}
+          <Code>{base}</Code>
         </>,
       );
       await run(true);
@@ -142,77 +136,72 @@ export function AdminDiff() {
   };
 
   return (
-    <section className="card">
-      <h2>Review changes</h2>
-      <div className="row">
-        <select className="field" value={head} style={{ width: 200 }} onChange={(e) => setHead(e.target.value)}>
-          <option value="">branch…</option>
-          {branches
-            .filter((b) => b !== base)
-            .map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-        </select>
-        <span className="muted" style={{ fontSize: 13 }}>
-          → into <code>{base}</code>
-        </span>
-        {authed && (
-          <button
-            className="btn btn-good"
-            style={{ marginLeft: "auto" }}
-            disabled={!files || files.length === 0 || !!busy}
-            onClick={acceptAll}
-          >
-            {busy === "*" ? "Accepting…" : "Accept all"}
-          </button>
-        )}
-      </div>
-
-
-      <div style={{ marginTop: 18 }}>
-        {!files && head && <div className="diff-empty">Loading…</div>}
-        {files && files.length === 0 && (
-          <div className="diff-empty">
-            No changes between <code>{head}</code> and <code>{base}</code>.
-          </div>
-        )}
-        {files &&
-          files.map((f) => {
-            const expanded = open.has(f.path);
-            return (
-              <div key={f.path} className="diff-file">
-                <div className="diff-head">
-                  <button
-                    className="sb-chev"
-                    aria-label={expanded ? "Collapse" : "Expand"}
-                    onClick={() => toggle(f.path)}
+    <Block>
+      <Cell title="Review changes">
+        <Row>
+          <Select
+            aria-label="Branch to review"
+            placeholder="Branch…"
+            value={head}
+            onChange={setHead}
+            searchable={branches.length > 8}
+            options={branches.filter((b) => b !== base).map((b) => ({ value: b, label: b }))}
+          />
+          <span>
+            → into <Code>{base}</Code>
+          </span>
+          {authed && (
+            <>
+              <Spacer />
+              <Button
+                mode="primary"
+                loading={busy === "*"}
+                loadingLabel="Accepting…"
+                disabled={!files || files.length === 0 || !!busy}
+                onClick={acceptAll}
+              >
+                Accept all
+              </Button>
+            </>
+          )}
+        </Row>
+      </Cell>
+      {!files && head && <Placeholder icon={<Loader />} heading="Loading…" />}
+      {files && files.length === 0 && (
+        <Placeholder icon={<IconCheck size={32} />} heading="Nothing to review">
+          No changes between <Code>{head}</Code> and <Code>{base}</Code>.
+        </Placeholder>
+      )}
+      {files && files.length > 0 && (
+        <Cell flush line={false}>
+          {files.map((f) => (
+            <Disclosure
+              key={f.path}
+              title={f.path}
+              before={<Tag tone={f.status === "D" ? "negative" : f.status === "A" ? "accent" : "line"}>{f.status}</Tag>}
+              meta={<DiffCount added={f.additions} removed={f.deletions} />}
+              open={open.has(f.path)}
+              onToggle={() => toggle(f.path)}
+              action={
+                authed && (
+                  <Button
+                    size="s"
+                    danger={f.status === "D"}
+                    loading={busy === f.path}
+                    loadingLabel="Accepting…"
+                    disabled={!!busy}
+                    onClick={() => accept(f.path, f.status)}
                   >
-                    {expanded ? "▾" : "▸"}
-                  </button>
-                  <span className={`diff-stat ${f.status}`}>{f.status}</span>
-                  <span className="mono" style={{ cursor: "pointer" }} onClick={() => toggle(f.path)}>
-                    {f.path}
-                  </span>
-                  <span className="add">+{f.additions}</span>
-                  <span className="del">−{f.deletions}</span>
-                  {authed && (
-                    <button
-                      className="btn btn-good sp-btn"
-                      style={{ marginLeft: "auto" }}
-                      disabled={!!busy}
-                      onClick={() => accept(f.path, f.status)}
-                    >
-                      {busy === f.path ? "Accepting…" : f.status === "D" ? "Accept delete" : "Accept"}
-                    </button>
-                  )}
-                </div>
-                {expanded && <DiffPatch patch={f.patch} />}
-              </div>
-            );
-          })}
-      </div>
-    </section>
+                    {f.status === "D" ? "Accept delete" : "Accept"}
+                  </Button>
+                )
+              }
+            >
+              <DiffView patch={f.patch} />
+            </Disclosure>
+          ))}
+        </Cell>
+      )}
+    </Block>
   );
 }

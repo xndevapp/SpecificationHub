@@ -39,7 +39,6 @@ export function resolveImages(root: HTMLElement | null, docPath: string): void {
   root.querySelectorAll("img").forEach((img) => {
     const src = img.getAttribute("src") || "";
     if (src && !isServedOrExternal(src)) img.setAttribute("src", resolveImgSrc(src, docPath));
-    img.classList.add("doc-img");
   });
 }
 

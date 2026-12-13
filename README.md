@@ -63,7 +63,9 @@ specification-hub/
 │   ├── api/           # Express + TS backend
 │   └── web/           # React + TS frontend
 ├── packages/
-│   └── core/          # shared types + frontmatter parse/validate (@spec/core)
+│   ├── core/          # shared types + frontmatter parse/validate (@spec/core)
+│   └── line-ui/       # built copy of the line-ui library (see "Interface")
+├── scripts/           # sync-line-ui.mjs
 ├── Dockerfile
 ├── docker-compose.yml
 └── README.md
@@ -124,6 +126,20 @@ Or build and run like production:
 ```bash
 npm run build
 npm start          # serves built web + api on :8080
+```
+
+## Interface: line-ui
+
+The web app has no styles of its own: every element comes from
+[line-ui](packages/line-ui), and only its classes and tokens are used. If
+something is missing, add it to line-ui rather than to `apps/web`.
+
+`packages/line-ui/lib` is a **built copy**, so Docker and CI need only this
+repository. Don't edit it by hand. After changing line-ui (expected next to this
+checkout, in `../line-ui`, or wherever `LINE_UI_DIR` points):
+
+```bash
+npm run sync:line-ui   # builds line-ui and refreshes the copy
 ```
 
 ## Docs live in a separate repository

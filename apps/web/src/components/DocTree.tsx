@@ -1,6 +1,6 @@
-import { type CSSProperties } from "react";
-import { statusColor } from "../status";
-import { StatusBadge } from "./StatusBadge";
+import type { MouseEvent } from "react";
+import { Tag, Tree, TreeItem } from "line-ui";
+import { StatusMark } from "../status";
 
 export interface DocFile {
   path: string;
@@ -116,108 +116,85 @@ interface Ctx {
   counts: Record<string, number>;
   deletions: Record<string, string>; // path → branch proposing its deletion
   expanded: Set<string>;
-  onOpen: (path: string) => void;
+  /** Link props that open a doc. */
+  link: (path: string) => { href: string; onClick: (e: MouseEvent<HTMLElement>) => void };
   onToggle: (dirPath: string) => void;
 }
 
-function NodeView({ node, depth, ctx }: { node: TreeNode; depth: number; ctx: Ctx }) {
-  const indent = { paddingLeft: 12 + depth * 14 } as CSSProperties;
-
-  if (node.kind === "file") {
-    const active = ctx.currentPath === node.path;
-    const n = ctx.counts[node.path] || 0;
-    const proposedDelete = !!ctx.deletions[node.path];
-    return (
-      <div
-        className={`sb-item${active ? " active" : ""}`}
-        style={{ ...indent, ["--dot" as string]: statusColor(node.status) } as CSSProperties}
-        onClick={() => ctx.onOpen(node.path)}
-      >
-        <span className="sb-name">
-          <i className="dot" />
-          <b>{node.title}</b>
-        </span>
-        {proposedDelete ? (
-          <span className="sb-del" title="Proposed for deletion">
-            del
-          </span>
-        ) : node.isNew ? (
-          <span className="sb-new">new</span>
-        ) : (
-          n > 0 && <span className="sb-change">{n}</span>
-        )}
-        <StatusBadge status={node.status} />
-      </div>
-    );
-  }
-
-  const target = node.index ? node.index.path : firstDocPath(node);
-  const active = !!node.index && ctx.currentPath === node.index.path;
-  const expanded = ctx.expanded.has(node.path);
-  const title = node.index ? node.index.title : prettyDir(node.name);
-  const status = node.index?.status ?? "";
-  // Collapsed: aggregate the whole subtree. Expanded: the header *is* the index
-  // doc, so show its own badge (children render their own rows below).
-  const idxNew = !!node.index?.isNew;
-  const idxCount = node.index ? ctx.counts[node.index.path] || 0 : 0;
-  const showNew = expanded ? idxNew : hasNew(node);
-  const showCount = expanded ? (idxNew ? 0 : idxCount) : changeCount(node, ctx.counts);
+function Badges({ del, isNew, count }: { del?: boolean; isNew?: boolean; count: number }) {
   return (
     <>
-      <div
-        className={`sb-item sb-cat${active ? " active" : ""}${node.index ? "" : " sb-folder"}`}
-        style={{ ...indent, ["--dot" as string]: statusColor(status) } as CSSProperties}
-      >
-        <button
-          className="sb-chev"
-          aria-label={expanded ? "Collapse" : "Expand"}
-          aria-expanded={expanded}
-          onClick={(e) => {
-            e.stopPropagation();
-            ctx.onToggle(node.path);
-          }}
-        >
-          {expanded ? "▾" : "▸"}
-        </button>
-        <span className="sb-name" onClick={() => ctx.onOpen(target)}>
-          {node.index && <i className="dot" />}
-          <b>{title}</b>
-        </span>
-        {showNew && <span className="sb-new">new</span>}
-        {showCount > 0 && <span className="sb-change">{showCount}</span>}
-        {node.index && <StatusBadge status={status} />}
-      </div>
-      {expanded &&
-        node.children.map((c) => (
-          <NodeView key={c.path} node={c} depth={depth + 1} ctx={ctx} />
-        ))}
+      {del && (
+        <Tag tone="negative" title="Proposed for deletion">
+          del
+        </Tag>
+      )}
+      {isNew && <Tag tone="accent">new</Tag>}
+      {count > 0 && (
+        <Tag tone="accent" title={`${count} proposed change${count === 1 ? "" : "s"}`}>
+          {count}
+        </Tag>
+      )}
     </>
   );
 }
 
-export function DocTree({
-  nodes,
-  currentPath,
-  counts,
-  deletions = {},
-  expanded,
-  onOpen,
-  onToggle,
-}: {
-  nodes: TreeNode[];
-  currentPath?: string;
-  counts: Record<string, number>;
-  deletions?: Record<string, string>;
-  expanded: Set<string>;
-  onOpen: (path: string) => void;
-  onToggle: (dirPath: string) => void;
-}) {
-  const ctx: Ctx = { currentPath, counts, deletions, expanded, onOpen, onToggle };
+function NodeView({ node, depth, ctx }: { node: TreeNode; depth: number; ctx: Ctx }) {
+  if (node.kind === "file") {
+    const del = !!ctx.deletions[node.path];
+    return (
+      <TreeItem
+        depth={depth}
+        active={ctx.currentPath === node.path}
+        title={`${node.title} — ${node.status}`}
+        before={<StatusMark status={node.status} />}
+        after={
+          <Badges
+            del={del}
+            isNew={!del && node.isNew}
+            count={del || node.isNew ? 0 : ctx.counts[node.path] || 0}
+          />
+        }
+        {...ctx.link(node.path)}
+      >
+        {node.title}
+      </TreeItem>
+    );
+  }
+
+  const { index } = node;
+  const expanded = ctx.expanded.has(node.path);
+  const title = index ? index.title : prettyDir(node.name);
+  // Collapsed: aggregate the whole subtree. Expanded: the header *is* the index
+  // doc, so show its own badge (children render their own rows below).
+  const isNew = expanded ? !!index?.isNew : hasNew(node);
+  const own = index && !index.isNew ? ctx.counts[index.path] || 0 : 0;
   return (
     <>
+      <TreeItem
+        depth={depth}
+        open={expanded}
+        onToggle={() => ctx.onToggle(node.path)}
+        active={!!index && ctx.currentPath === index.path}
+        muted={!index}
+        title={index ? `${title} — ${index.status}` : title}
+        before={index && <StatusMark status={index.status} />}
+        after={<Badges isNew={isNew} count={expanded ? own : changeCount(node, ctx.counts)} />}
+        {...ctx.link(firstDocPath(node))}
+      >
+        {title}
+      </TreeItem>
+      {expanded && node.children.map((c) => <NodeView key={c.path} node={c} depth={depth + 1} ctx={ctx} />)}
+    </>
+  );
+}
+
+export function DocTree({ nodes, ...ctx }: { nodes: TreeNode[] } & Ctx) {
+  return (
+    <Tree aria-label="Documents">
       {nodes.map((n) => (
         <NodeView key={n.path} node={n} depth={0} ctx={ctx} />
       ))}
-    </>
+    </Tree>
   );
 }

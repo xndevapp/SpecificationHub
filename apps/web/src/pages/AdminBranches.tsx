@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Block, Button, Cell, Form, Input, List, ListItem, Row, Select, Tag } from "line-ui";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { useToast } from "../toast";
@@ -47,51 +48,54 @@ export function AdminBranches() {
   };
 
   return (
-    <section className="card">
-      <h2>Branches</h2>
-      {authed && (
-        <form className="row" onSubmit={create} style={{ marginBottom: 8 }}>
-          <input
-            className="field"
-            style={{ width: 280 }}
-            placeholder="new branch name (e.g. ai/draft-pass)"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-          <select
-            className="field"
-            value={from}
-            style={{ width: 160 }}
-            onChange={(e) => setFrom(e.target.value)}
-          >
-            {branches.map((b) => (
-              <option key={b} value={b}>
-                from {b}
-              </option>
-            ))}
-          </select>
-          <button type="submit" className="btn btn-primary">
-            Create
-          </button>
-        </form>
-      )}
-
-      <div style={{ borderTop: "1px solid var(--border)", marginTop: 12 }}>
-        {branches.map((b) => (
-          <div className="branch-row" key={b}>
-            <code>{b}</code>
-            {b === defaultBranch ? (
-              <span className="pill">default</span>
-            ) : (
-              authed && (
-                <button className="del-link" onClick={() => remove(b)}>
-                  delete
-                </button>
-              )
-            )}
-          </div>
-        ))}
-      </div>
-    </section>
+    <Block>
+      <Cell title="Branches">
+        {authed && (
+          <Form onSubmit={create}>
+            <Row>
+              <Input
+                placeholder="new branch, e.g. ai/draft-pass"
+                aria-label="New branch name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <Select
+                aria-label="Create from"
+                value={from}
+                onChange={setFrom}
+                searchable={branches.length > 8}
+                options={branches.map((b) => ({ value: b, label: `from ${b}` }))}
+              />
+              <Button type="submit" mode="primary" disabled={!name.trim()}>
+                Create
+              </Button>
+            </Row>
+          </Form>
+        )}
+      </Cell>
+      <Cell flush>
+        <List topLine={false}>
+          {branches.map((b) => (
+            <ListItem
+              key={b}
+              multiline
+              after={
+                b === defaultBranch ? (
+                  <Tag>default</Tag>
+                ) : (
+                  authed && (
+                    <Button size="s" danger onClick={() => remove(b)}>
+                      Delete
+                    </Button>
+                  )
+                )
+              }
+            >
+              {b}
+            </ListItem>
+          ))}
+        </List>
+      </Cell>
+    </Block>
   );
 }

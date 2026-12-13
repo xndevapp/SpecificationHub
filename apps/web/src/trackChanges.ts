@@ -1,5 +1,5 @@
 import { diffArrays } from "diff";
-import { mdToHtmlDoc, mdInline, mdList, mdSegments } from "./markdownConvert";
+import { mdToHtml, mdInline, mdList, mdSegments } from "./markdownConvert";
 import { align, diffTokens, tokenize, tokenizeCode, type Aligned, type Token } from "./textDiff";
 
 /** A "prose" block is a plain paragraph (not heading/list/quote/code/table). */
@@ -198,7 +198,7 @@ function renderTokens(tokens: Token[], render: (s: string) => string): string {
 
 /**
  * Two versions of a text as one: unchanged words stay normal prose, every
- * changed fragment is <del>old</del><ins>new</ins> in a clickable .sug span.
+ * changed fragment is <del>old</del><ins>new</ins> in a clickable .lu-change span.
  */
 function inlineDiff(c: Change, oldText: string, newText: string, code = false): string {
   const split = code ? tokenizeCode : tokenize;
@@ -209,7 +209,7 @@ function inlineDiff(c: Change, oldText: string, newText: string, code = false): 
       html += renderTokens(h.neu, render);
       continue;
     }
-    html += `<span class="sug" data-id="${c.id}" data-branch="${escAttr(c.branch)}">`;
+    html += `<span class="lu-change" data-id="${c.id}" data-branch="${escAttr(c.branch)}">`;
     if (h.old.length) html += `<del>${renderTokens(h.old, render)}</del>`;
     if (h.neu.length) html += `<ins>${renderTokens(h.neu, render)}</ins>`;
     html += `</span>`;
@@ -217,9 +217,9 @@ function inlineDiff(c: Change, oldText: string, newText: string, code = false): 
   return html;
 }
 
-/** Whole-text add/remove wrapped in one clickable .sug span. */
+/** Whole-text add/remove wrapped in one clickable .lu-change span. */
 function wholeSpan(c: Change, html: string, kind: "ins" | "del"): string {
-  return `<span class="sug" data-id="${c.id}" data-branch="${escAttr(c.branch)}"><${kind}>${html}</${kind}></span>`;
+  return `<span class="lu-change" data-id="${c.id}" data-branch="${escAttr(c.branch)}"><${kind}>${html}</${kind}></span>`;
 }
 
 const isCode = (b: string) => b.trim().startsWith("```");
@@ -246,13 +246,15 @@ function codeReplace(c: Change, oldBlock: string, newBlock: string): string {
   for (const e of align(a, b)) {
     if (e.kind === "same") out += escHtml(e.old) + "\n";
     else if (e.kind === "mod") out += inlineDiff(c, e.old, e.neu, true) + "\n";
-    else if (e.kind === "del") out += wholeSpan(c, escHtml(e.old), "del") + "\n";
+    // The line break goes with a removed line, so the rest reads as the new code.
+    else if (e.kind === "del") out += wholeSpan(c, escHtml(e.old) + "\n", "del");
     else out += wholeSpan(c, escHtml(e.neu), "ins") + "\n";
   }
-  return `<pre><code>${out}</code></pre>`;
+  const lang = /^```\s*([\w-]+)/.exec(newBlock.trim())?.[1];
+  return `<pre><code${lang ? ` class="language-${lang}"` : ""}>${out}</code></pre>`;
 }
 
-/** Replace a heading inline: keep the <h*> tag (+ H1 accent), diff just the text. */
+/** Replace a heading inline: keep the <h*> tag, diff just the text. */
 function headingReplace(c: Change, oldBlock: string, newBlock: string): string {
   const parse = (b: string) => {
     const m = b.trim().match(/^(#{1,6})\s+([\s\S]*)$/);
@@ -261,14 +263,13 @@ function headingReplace(c: Change, oldBlock: string, newBlock: string): string {
   const o = parse(oldBlock);
   const n = parse(newBlock);
   const lvl = n.level;
-  const wrap = (inner: string) => (lvl === 1 ? `<span class="hl">${inner}</span>` : inner);
-  const inner = o.text === n.text ? wrap(mdInline(n.text)) : wrap(inlineDiff(c, o.text, n.text));
+  const inner = o.text === n.text ? mdInline(n.text) : inlineDiff(c, o.text, n.text);
   return `<h${lvl}>${inner}</h${lvl}>`;
 }
 
 /** A removed and an added piece of any kind, one after the other. */
 function callout(c: Change, md: string, kind: "del" | "add"): string {
-  return `<div class="sug ${kind}" data-id="${c.id}" data-branch="${escAttr(c.branch)}">${mdToHtmlDoc(md)}</div>`;
+  return `<div class="lu-change lu-change--${kind}" data-id="${c.id}" data-branch="${escAttr(c.branch)}">${mdToHtml(md)}</div>`;
 }
 
 /** Render one changed block against its old version, picking the right granularity. */
@@ -280,7 +281,7 @@ function renderReplacePair(c: Change, oldBlock: string, newBlock: string): strin
   if (os.length > 1 || ns.length > 1) {
     return alignBlocks(os, ns)
       .map((e) => {
-        if (e.kind === "same") return mdToHtmlDoc(e.neu);
+        if (e.kind === "same") return mdToHtml(e.neu);
         if (e.kind === "mod") return renderReplacePair(c, e.old, e.neu);
         return e.kind === "del" ? callout(c, e.old, "del") : callout(c, e.neu, "add");
       })
@@ -289,7 +290,7 @@ function renderReplacePair(c: Change, oldBlock: string, newBlock: string): strin
   if (isHeading(oldBlock) && isHeading(newBlock)) return headingReplace(c, oldBlock, newBlock);
   // Line-diff two plain code blocks — but NOT when mermaid is involved: a
   // ```mermaid block must stay whole so it renders as a diagram (via the callout
-  // below → mdToHtmlDoc → renderMermaid), not as interleaved source lines.
+  // below → mdToHtml → a diagram), not as interleaved source lines.
   if (isCode(oldBlock) && isCode(newBlock) && !isMermaid(oldBlock) && !isMermaid(newBlock))
     return codeReplace(c, oldBlock, newBlock);
   // Inline diffing (prose/list/table) only when neither side hides a code fence —
@@ -302,7 +303,7 @@ function renderReplacePair(c: Change, oldBlock: string, newBlock: string): strin
       return `<blockquote>${renderReplacePair(c, unquote(oldBlock), unquote(newBlock))}</blockquote>`;
   }
   // Different block kinds, or a block containing a code fence — show as struck
-  // old + green new callouts (mdToHtmlDoc renders the fence correctly).
+  // old + green new callouts (mdToHtml renders the fence correctly).
   return callout(c, oldBlock, "del") + callout(c, newBlock, "add");
 }
 
@@ -317,10 +318,10 @@ function listReplace(c: Change, oldBlock: string, newBlock: string): string {
   const whole = (item: string, kind: "ins" | "del") =>
     mdSegments(item).length > 1
       ? callout(c, item, kind === "ins" ? "add" : "del")
-      : wholeSpan(c, bare(mdToHtmlDoc(item)), kind);
+      : wholeSpan(c, bare(mdToHtml(item)), kind);
   let inner = "";
   for (const e of align(a.items, b.items)) {
-    if (e.kind === "same") inner += `<li>${bare(mdToHtmlDoc(e.neu))}</li>`;
+    if (e.kind === "same") inner += `<li>${bare(mdToHtml(e.neu))}</li>`;
     else if (e.kind === "mod") inner += `<li>${bare(renderReplacePair(c, e.old, e.neu))}</li>`;
     else if (e.kind === "del") inner += `<li>${whole(e.old, "del")}</li>`;
     else inner += `<li>${whole(e.neu, "ins")}</li>`;
@@ -367,23 +368,23 @@ function tableReplace(c: Change, oldBlock: string, newBlock: string): string {
   let body = "";
   for (const e of align(a.slice(2), b.slice(2))) {
     if (e.kind === "same" || e.kind === "mod") body += `<tr>${pair(cells(e.old), cells(e.neu), "td")}</tr>`;
-    else if (e.kind === "del") body += `<tr class="sug row-del" ${attrs}>${whole(cells(e.old), "old")}</tr>`;
-    else body += `<tr class="sug row-add" ${attrs}>${whole(cells(e.neu), "neu")}</tr>`;
+    else if (e.kind === "del") body += `<tr class="lu-change lu-change--del" ${attrs}>${whole(cells(e.old), "old")}</tr>`;
+    else body += `<tr class="lu-change lu-change--add" ${attrs}>${whole(cells(e.neu), "neu")}</tr>`;
   }
-  return `<div class="table-wrap"><table><thead><tr>${pair(ah, bh, "th")}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<table><thead><tr>${pair(ah, bh, "th")}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 function sugBlock(c: Change): string {
   const attrs = `data-id="${c.id}" data-branch="${escAttr(c.branch)}"`;
   if (c.kind === "add") {
     return c.newBlocks.length === 1 && isSimpleProse(c.newBlocks[0])
-      ? `<p class="sug add" ${attrs}>${mdInline(c.newBlocks[0])}</p>`
-      : `<div class="sug add" ${attrs}>${mdToHtmlDoc(joinBlocks(c.newBlocks))}</div>`;
+      ? `<p class="lu-change lu-change--add" ${attrs}>${mdInline(c.newBlocks[0])}</p>`
+      : `<div class="lu-change lu-change--add" ${attrs}>${mdToHtml(joinBlocks(c.newBlocks))}</div>`;
   }
   if (c.kind === "del") {
     return c.oldBlocks.length === 1 && isSimpleProse(c.oldBlocks[0])
-      ? `<p class="sug del" ${attrs}>${mdInline(c.oldBlocks[0])}</p>`
-      : `<div class="sug del" ${attrs}>${mdToHtmlDoc(joinBlocks(c.oldBlocks))}</div>`;
+      ? `<p class="lu-change lu-change--del" ${attrs}>${mdInline(c.oldBlocks[0])}</p>`
+      : `<div class="lu-change lu-change--del" ${attrs}>${mdToHtml(joinBlocks(c.oldBlocks))}</div>`;
   }
   return renderReplacePair(c, c.oldBlocks[0], c.newBlocks[0]);
 }
@@ -412,7 +413,7 @@ export function renderTrackedHtml(baseMd: string, changes: Change[]): string {
     } else if (covered.has(pos)) {
       pos++; // part of a multi-block del/replace already emitted
     } else {
-      html += mdToHtmlDoc(base[pos]);
+      html += mdToHtml(base[pos]);
       pos++;
     }
   }
@@ -445,5 +446,5 @@ export function applyChange(baseMd: string, change: Change, edited?: string): st
 
 /** Every piece of the page that belongs to one change (it may touch several words). */
 export function changeParts(root: HTMLElement | null, id: string): HTMLElement[] {
-  return [...(root?.querySelectorAll<HTMLElement>(".sug") ?? [])].filter((el) => el.dataset.id === id);
+  return [...(root?.querySelectorAll<HTMLElement>(".lu-change") ?? [])].filter((el) => el.dataset.id === id);
 }

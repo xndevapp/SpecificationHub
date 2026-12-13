@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { parseFrontmatter, serializeDoc } from "@spec/core";
+import { Block, Button, Cell, Code, List, ListItem, Row, Tag } from "line-ui";
 import type { FileSuggestion } from "../api";
 import { api } from "../api";
 import { useToast } from "../toast";
@@ -33,50 +34,59 @@ export function Suggestions({ path, base, suggestions, onResolved }: Props) {
       await api.acceptSuggestion(path, base, content, `Accept all changes from ${s.branch}`, s.branch);
       toast.show(
         <>
-          All changes from <code>{s.branch}</code> applied to <code>{base}</code>
+          All changes from <Code>{s.branch}</Code> applied to <Code>{base}</Code>
         </>,
       );
       onResolved();
     } catch (e) {
-      toast.show(<>Could not apply: {String((e as Error).message)}</>);
+      toast.show(<>Could not apply: {String((e as Error).message)}</>, "bad");
     } finally {
       setBusy("");
     }
   };
 
   return (
-    <section className="suggestions">
-      <h3 className="sug-h">
-        Proposed changes <span className="sb-change">{visible.length}</span>
-      </h3>
-      <p className="muted" style={{ margin: "0 0 12px", fontSize: 13 }}>
-        Accept individual edits inline above, or take a whole branch at once:
-      </p>
-      {visible.map((s) => {
-        const n = changesFor(parseFrontmatter(s.baseContent).content, [
-          { branch: s.branch, headMd: parseFrontmatter(s.headContent).content },
-        ]).length;
-        return (
-          <div className="branch-row" key={s.branch}>
-            <code>{s.branch}</code>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              {n} change{n === 1 ? "" : "s"}
-            </span>
-            <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8 }}>
-              <button className="btn btn-good sp-btn" disabled={!!busy} onClick={() => acceptAll(s)}>
-                {busy === s.branch ? "Applying…" : "Accept all"}
-              </button>
-              <button
-                className="btn btn-ghost sp-btn"
-                disabled={!!busy}
-                onClick={() => setDismissed((d) => [...d, s.branch])}
+    <Block>
+      <Cell
+        title="Proposed changes"
+        subtitle="Accept individual edits inline above, or take a whole branch at once"
+        aside={<Tag tone="accent">{visible.length}</Tag>}
+      />
+      <Cell flush>
+        <List topLine={false}>
+          {visible.map((s) => {
+            const n = changesFor(parseFrontmatter(s.baseContent).content, [
+              { branch: s.branch, headMd: parseFrontmatter(s.headContent).content },
+            ]).length;
+            return (
+              <ListItem
+                key={s.branch}
+                multiline
+                subtitle={`${n} change${n === 1 ? "" : "s"}`}
+                after={
+                  <Row nowrap>
+                    <Button
+                      size="s"
+                      mode="primary"
+                      loading={busy === s.branch}
+                      loadingLabel="Applying…"
+                      disabled={!!busy}
+                      onClick={() => acceptAll(s)}
+                    >
+                      Accept all
+                    </Button>
+                    <Button size="s" disabled={!!busy} onClick={() => setDismissed((d) => [...d, s.branch])}>
+                      Reject
+                    </Button>
+                  </Row>
+                }
               >
-                Reject
-              </button>
-            </span>
-          </div>
-        );
-      })}
-    </section>
+                {s.branch}
+              </ListItem>
+            );
+          })}
+        </List>
+      </Cell>
+    </Block>
   );
 }

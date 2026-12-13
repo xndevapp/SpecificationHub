@@ -7,6 +7,7 @@ WORKDIR /app
 # Install workspace deps using only manifests first for better layer caching.
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/core/package.json packages/core/package.json
+COPY packages/line-ui/package.json packages/line-ui/package.json
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
 RUN npm ci

@@ -1,32 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { Button, Caption, Dialog, Field, Form, Input, Note } from "line-ui";
 import { useAuth } from "../auth";
-import { Brand } from "../brand";
+import { useBrand } from "../brand";
 
 export function LoginModal() {
   const { loginOpen, closeLogin, login } = useAuth();
+  const brand = useBrand();
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const userRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (loginOpen) {
-      setError("");
-      setTimeout(() => userRef.current?.focus(), 60);
-    }
+    if (loginOpen) setError("");
   }, [loginOpen]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && loginOpen) closeLogin();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [loginOpen, closeLogin]);
-
-  const submit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!username.trim()) {
       setError("Enter a username");
       return;
@@ -44,63 +34,36 @@ export function LoginModal() {
   };
 
   return (
-    <div
-      className={`modal-backdrop${loginOpen ? " open" : ""}`}
-      style={{ ["--acc" as string]: "var(--p1)" }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) closeLogin();
-      }}
-    >
-      <div className="auth-card" role="dialog" aria-modal="true" aria-label="Sign in">
-        <button className="modal-close" aria-label="Close" onClick={closeLogin}>
-          ✕
-        </button>
-        <div className="auth-head">
-          <div className="brand">
-            <Brand />
-          </div>
-          <p>Sign in to the admin panel</p>
-        </div>
-        <form onSubmit={submit}>
-          <label className="lbl">Login</label>
-          <input
-            ref={userRef}
-            className="field"
+    <Dialog open={loginOpen} onClose={closeLogin} title={`Sign in to ${brand}`} width={400}>
+      <Form onSubmit={submit}>
+        <Field label="Login">
+          <Input
             value={username}
             placeholder="username"
+            aria-label="Login"
             autoComplete="username"
             onChange={(e) => {
               setUsername(e.target.value);
               setError("");
             }}
           />
-          <label className="lbl" style={{ marginTop: 14 }}>
-            Password
-          </label>
-          <input
-            className="field"
+        </Field>
+        <Field label="Password">
+          <Input
             type="password"
             value={password}
             placeholder="••••••••"
+            aria-label="Password"
             autoComplete="current-password"
             onChange={(e) => setPassword(e.target.value)}
           />
-          {error && (
-            <div className="banner bad" style={{ marginTop: 16 }}>
-              {error}
-            </div>
-          )}
-          <button
-            type="submit"
-            className="btn btn-primary"
-            disabled={busy}
-            style={{ width: "100%", marginTop: 22, height: 40 }}
-          >
-            {busy ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
-        <p className="auth-foot">Admin access lets you edit docs, manage branches and tokens.</p>
-      </div>
-    </div>
+        </Field>
+        {error && <Note mode="error">{error}</Note>}
+        <Button type="submit" mode="primary" stretched loading={busy} loadingLabel="Signing in…">
+          Sign in
+        </Button>
+        <Caption>Admin access lets you edit docs and manage branches.</Caption>
+      </Form>
+    </Dialog>
   );
 }

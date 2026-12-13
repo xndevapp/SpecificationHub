@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
+import { Block, Loader, Placeholder } from "line-ui";
 
 /**
- * A centered, considered placeholder for the document area — used for loading,
- * empty repositories, missing docs and "pick a doc" states (instead of a stray
- * line of muted text floating at the top-left).
+ * A block that says why there is nothing to read: loading, an empty repository,
+ * a missing doc, a private or unconfigured site.
  */
 export function EmptyState({
   icon,
@@ -19,11 +19,10 @@ export function EmptyState({
   loading?: boolean;
 }) {
   return (
-    <div className="doc-empty">
-      {loading ? <div className="spinner" aria-label="Loading" /> : icon ? <div className="doc-empty-ic">{icon}</div> : null}
-      <h2>{title}</h2>
-      {subtitle && <p className="muted">{subtitle}</p>}
-      {action}
-    </div>
+    <Block>
+      <Placeholder icon={loading ? <Loader /> : icon} heading={title} action={action}>
+        {subtitle}
+      </Placeholder>
+    </Block>
   );
 }

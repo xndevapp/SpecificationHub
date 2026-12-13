@@ -1,10 +1,11 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Link } from "react-router-dom";
+import { CodeBlock } from "line-ui";
 import { resolveDocHref } from "../docpath";
 import { resolveImgSrc } from "../assets";
+import { codeCaption, highlight } from "../highlight";
 import { Mermaid } from "./Mermaid";
-import { CodeBlock } from "./CodeBlock";
 
 interface Props {
   content: string;
@@ -36,23 +37,13 @@ function headingId(children: unknown): string {
     .replace(/\s/g, "-");
 }
 
+/** A document's Markdown as elements; line-ui's Prose around it gives the look. */
 export function Markdown({ content, currentPath, branch }: Props) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
       components={{
-        h1({ children }) {
-          return (
-            <h1 id={headingId(children)}>
-              <span className="hl">{children}</span>
-            </h1>
-          );
-        },
-        table: ({ children }) => (
-          <div className="table-wrap">
-            <table>{children}</table>
-          </div>
-        ),
+        h1: ({ children }) => <h1 id={headingId(children)}>{children}</h1>,
         h2: ({ children }) => <h2 id={headingId(children)}>{children}</h2>,
         h3: ({ children }) => <h3 id={headingId(children)}>{children}</h3>,
         h4: ({ children }) => <h4 id={headingId(children)}>{children}</h4>,
@@ -70,7 +61,7 @@ export function Markdown({ content, currentPath, branch }: Props) {
             return <Mermaid chart={text} />;
           }
           const lang = /language-([\w-]+)/.exec(cls)?.[1];
-          return <CodeBlock code={text} lang={lang} />;
+          return <CodeBlock code={text} lang={lang} caption={codeCaption(lang)} highlight={highlight} />;
         },
         img({ src, alt, title }) {
           return (
@@ -79,7 +70,6 @@ export function Markdown({ content, currentPath, branch }: Props) {
               alt={alt ?? ""}
               title={title}
               loading="lazy"
-              className="doc-img"
             />
           );
         },

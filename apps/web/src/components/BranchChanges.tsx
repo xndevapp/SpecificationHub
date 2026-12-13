@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import type { FrontMatter } from "@spec/core";
+import { Button, Code, Prose, Row } from "line-ui";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { useToast } from "../toast";
 import { Markdown } from "./Markdown";
+import { TrackedBody, type Spot } from "./TrackedBody";
 import { rewriteDocLinks } from "../docpath";
-import { applyChanges, changeParts, changesFor, renderTrackedHtml } from "../trackChanges";
-import { enhanceCodeBlocks, renderMermaid } from "../codeHighlight";
-import { resolveImages } from "../assets";
+import { applyChanges, changesFor, renderTrackedHtml } from "../trackChanges";
 import { nextVersion } from "../version";
 
 interface Props {
@@ -32,140 +32,64 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
   // branch): show the content normally — the "NEW" badge lives in the header.
   const isNewDoc = baseBody.trim() === "" && headBody.trim() !== "";
   const [dismissed, setDismissed] = useState<string[]>([]);
-  const [pop, setPop] = useState<{ id: string; part: number; x: number; y: number } | null>(null);
+  const [spot, setSpot] = useState<Spot | null>(null);
   const [busy, setBusy] = useState(false);
 
   const changes = useMemo(
     () => changesFor(baseBody, [{ branch, headMd: headBody }]),
     [baseBody, headBody, branch],
   );
-  const visible = changes.filter((c) => !dismissed.includes(c.id));
-  const html = useMemo(
-    () => rewriteDocLinks(renderTrackedHtml(baseBody, visible), path, branch),
-    [baseBody, visible, path, branch],
-  );
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    enhanceCodeBlocks(bodyRef.current);
-    renderMermaid(bodyRef.current);
-    resolveImages(bodyRef.current, path);
-  }, [html]);
+  const html = useMemo(() => {
+    const visible = changes.filter((c) => !dismissed.includes(c.id));
+    return rewriteDocLinks(renderTrackedHtml(baseBody, visible), path, branch);
+  }, [baseBody, changes, dismissed, path, branch]);
 
-  const current = () => changes.find((c) => c.id === pop?.id);
-
-  // Close the popover on any click outside it (and outside a change).
-  useEffect(() => {
-    if (!pop) return;
-    const onDocClick = (e: MouseEvent) => {
-      const t = e.target as HTMLElement;
-      if (t.closest(".sug-pop") || t.closest(".sug")) return;
-      setPop(null);
-    };
-    document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
-  }, [pop]);
-
-  const place = (el: HTMLElement): { x: number; y: number } => {
-    const r = el.getBoundingClientRect();
-    return { x: Math.min(r.left, window.innerWidth - 230), y: r.bottom + 8 };
-  };
-
-  const onClick = (e: React.MouseEvent) => {
-    if (!authed) return;
-    const el = (e.target as HTMLElement).closest(".sug") as HTMLElement | null;
-    if (!el) {
-      setPop(null);
-      return;
-    }
-    const id = el.dataset.id!;
-    setPop({ id, part: changeParts(bodyRef.current, id).indexOf(el), ...place(el) });
-  };
-
-  // Keep the popover glued to its change while the page scrolls or resizes
-  // (it's position:fixed, so without this it drifts away from the content).
-  useEffect(() => {
-    if (!pop) return;
-    let raf = 0;
-    const reposition = () => {
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const parts = changeParts(bodyRef.current, pop.id);
-        const el = parts[pop.part] ?? parts[0];
-        if (el) setPop((p) => (p ? { ...p, ...place(el) } : p));
-      });
-    };
-    reposition(); // the text around it may just have been updated
-    window.addEventListener("scroll", reposition, true);
-    window.addEventListener("resize", reposition);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("scroll", reposition, true);
-      window.removeEventListener("resize", reposition);
-    };
-  }, [pop?.id, pop?.part, html]);
-
-  // The buttons act on the whole change, so show all of its pieces.
-  useEffect(() => {
-    if (!pop) return;
-    const parts = changeParts(bodyRef.current, pop.id);
-    parts.forEach((el) => el.classList.add("active"));
-    return () => parts.forEach((el) => el.classList.remove("active"));
-  }, [pop?.id, html]);
+  const change = changes.find((c) => c.id === spot?.id);
 
   const revert = async () => {
-    const c = current();
-    if (!c) return;
+    if (!change) return;
     setBusy(true);
     try {
       // This branch = main + all its changes; reverting one = keep all the others.
-      const newBody = applyChanges(baseBody, changes.filter((x) => x.id !== c.id));
+      const newBody = applyChanges(baseBody, changes.filter((x) => x.id !== change.id));
       await api.putDoc(branch, path, { ...frontmatter, version: nextVersion(frontmatter.version) }, newBody);
       await api.commit(branch, `Revert ${path} change to ${base}`);
       toast.show(
         <>
-          Reverted to <code>{base}</code> on <code>{branch}</code>
+          Reverted to <Code>{base}</Code> on <Code>{branch}</Code>
         </>,
       );
-      setPop(null);
+      setSpot(null);
       onReverted();
     } catch (e) {
-      toast.show(<>Could not revert: {String((e as Error).message)}</>);
+      toast.show(<>Could not revert: {String((e as Error).message)}</>, "bad");
     } finally {
       setBusy(false);
     }
   };
+  const dismiss = () => {
+    if (change) setDismissed((d) => [...d, change.id]);
+    setSpot(null);
+  };
 
   if (isNewDoc) {
     return (
-      <div className="doc-body">
+      <Prose>
         <Markdown content={headBody} currentPath={path} branch={branch} />
-      </div>
+      </Prose>
     );
   }
 
-  const c = current();
   return (
-    <>
-      <div ref={bodyRef} className="doc-body has-change" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
-      {authed && pop && c && (
-        <div className="sug-pop open" style={{ left: pop.x, top: pop.y }} onClick={(e) => e.stopPropagation()}>
-          <div className="sp-acts">
-            <button className="btn btn-ghost sp-btn" disabled={busy} onClick={revert}>
-              {busy ? "Reverting…" : "Revert"}
-            </button>
-            <button
-              className="btn btn-ghost sp-btn"
-              disabled={busy}
-              onClick={() => {
-                setDismissed((d) => [...d, pop.id]);
-                setPop(null);
-              }}
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-    </>
+    <TrackedBody html={html} path={path} spot={authed && change ? spot : null} onSpot={setSpot}>
+      <Row>
+        <Button size="s" loading={busy} loadingLabel="Reverting…" onClick={revert}>
+          Revert
+        </Button>
+        <Button size="s" disabled={busy} onClick={dismiss}>
+          Dismiss
+        </Button>
+      </Row>
+    </TrackedBody>
   );
 }

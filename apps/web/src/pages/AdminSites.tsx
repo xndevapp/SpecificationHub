@@ -1,18 +1,38 @@
 import { useEffect, useState } from "react";
+import {
+  Block,
+  Button,
+  Caption,
+  Cell,
+  Code,
+  Columns,
+  Field,
+  Form,
+  IconLock,
+  Input,
+  Link,
+  List,
+  ListItem,
+  Row,
+  Select,
+  Tag,
+  Text,
+} from "line-ui";
 import { api, type SiteBinding } from "../api";
+import { EmptyState } from "../components/EmptyState";
 import { useAuth } from "../auth";
 import { useToast } from "../toast";
 import { refreshMeta } from "../brand";
 
-type Form = { domain: string; repo: string; brand: string; visibility: "public" | "private" };
-const EMPTY: Form = { domain: "", repo: "", brand: "", visibility: "public" };
+type Binding = { domain: string; repo: string; brand: string; visibility: "public" | "private" };
+const EMPTY: Binding = { domain: "", repo: "", brand: "", visibility: "public" };
 
 export function AdminSites() {
   const { authed, role, openLogin } = useAuth();
   const toast = useToast();
   const [sites, setSites] = useState<SiteBinding[]>([]);
   const [editing, setEditing] = useState<string | null>(null); // site id, "new", or null
-  const [form, setForm] = useState<Form>(EMPTY);
+  const [form, setForm] = useState<Binding>(EMPTY);
 
   const isAdmin = authed && role === "admin";
 
@@ -28,27 +48,20 @@ export function AdminSites() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAdmin]);
 
-  if (!authed) {
+  if (!isAdmin) {
     return (
-      <div className="page">
-        <section className="card site-gate">
-          <h2>Settings</h2>
-          <p className="muted">Sign in as an administrator to manage domain bindings.</p>
-          <button className="btn btn-primary" onClick={openLogin}>
-            Log in
-          </button>
-        </section>
-      </div>
-    );
-  }
-  if (role !== "admin") {
-    return (
-      <div className="page">
-        <section className="card site-gate">
-          <h2>Settings</h2>
-          <p className="muted">Administrator access required.</p>
-        </section>
-      </div>
+      <EmptyState
+        icon={<IconLock size={32} />}
+        title="Settings"
+        subtitle={authed ? "Administrator access required." : "Sign in as an administrator to manage domain bindings."}
+        action={
+          !authed && (
+            <Button mode="primary" onClick={openLogin}>
+              Log in
+            </Button>
+          )
+        }
+      />
     );
   }
 
@@ -90,114 +103,110 @@ export function AdminSites() {
     }
   };
 
-  const upd = (patch: Partial<Form>) => setForm((f) => ({ ...f, ...patch }));
+  const upd = (patch: Partial<Binding>) => setForm((f) => ({ ...f, ...patch }));
 
   return (
-    <div className="page">
-      <section className="card">
-        <div className="row" style={{ alignItems: "center" }}>
-          <h2 style={{ margin: 0 }}>Domain bindings</h2>
-          {editing === null && (
-            <button className="btn btn-primary" style={{ marginLeft: "auto" }} onClick={startNew}>
+    <Block>
+      <Cell
+        title="Domain bindings"
+        aside={
+          editing === null && (
+            <Button size="s" mode="primary" onClick={startNew}>
               Add binding
-            </button>
-          )}
-        </div>
-        <p className="muted" style={{ fontSize: 13, marginTop: 6 }}>
-          Map a base URL to a repository. Use a whole host (<code>docs.example.com</code>) or a host
-          plus one path segment (<code>docs.example.com/handbook</code>) to serve several spaces from
-          one domain. The request’s base URL selects which repo it serves.
-        </p>
+            </Button>
+          )
+        }
+      >
+        <Text>
+          Map a base URL to a repository. Use a whole host (<Code>docs.example.com</Code>) or a host plus one path
+          segment (<Code>docs.example.com/handbook</Code>) to serve several spaces from one domain. The request’s base
+          URL selects which repo it serves.
+        </Text>
+      </Cell>
 
-        {editing !== null && (
-          <form className="site-form" onSubmit={submit} style={{ marginTop: 12 }}>
-            <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
-              <label className="fld">
-                <span>Base URL</span>
-                <input
-                  className="field"
-                  placeholder="docs.example.com or docs.example.com/space"
+      {editing !== null && (
+        <Cell surface title={editing === "new" ? "New binding" : "Edit binding"}>
+          <Form onSubmit={submit}>
+            <Columns>
+              <Field label="Base URL">
+                <Input
+                  autoFocus
+                  aria-label="Base URL"
+                  placeholder="docs.example.com/space"
                   value={form.domain}
                   onChange={(e) => upd({ domain: e.target.value })}
-                  autoFocus
                 />
-              </label>
-              <label className="fld">
-                <span>Repository (owner/name)</span>
-                <input
-                  className="field"
-                  placeholder="xndevapp/SpecificationHub"
+              </Field>
+              <Field label="Repository (owner/name)">
+                <Input
+                  aria-label="Repository"
+                  placeholder="owner/docs"
                   value={form.repo}
                   onChange={(e) => upd({ repo: e.target.value })}
                 />
-              </label>
-              <label className="fld">
-                <span>Brand (optional)</span>
-                <input
-                  className="field"
+              </Field>
+              <Field label="Brand (optional)">
+                <Input
+                  aria-label="Brand"
                   placeholder="Velt Docs"
                   value={form.brand}
                   onChange={(e) => upd({ brand: e.target.value })}
                 />
-              </label>
-              <label className="fld">
-                <span>Visibility</span>
-                <select
-                  className="field"
+              </Field>
+              <Field label="Visibility">
+                <Select
+                  aria-label="Visibility"
                   value={form.visibility}
-                  onChange={(e) => upd({ visibility: e.target.value as "public" | "private" })}
-                >
-                  <option value="public">public — anyone can read</option>
-                  <option value="private">private — admin / authorized AI only</option>
-                </select>
-              </label>
-            </div>
-            <div className="row" style={{ marginTop: 12 }}>
-              <button type="submit" className="btn btn-primary">
+                  onChange={(v) => upd({ visibility: v as Binding["visibility"] })}
+                  options={[
+                    { value: "public", label: "public — anyone can read" },
+                    { value: "private", label: "private — admin / authorized AI only" },
+                  ]}
+                />
+              </Field>
+            </Columns>
+            <Row>
+              <Button type="submit" mode="primary">
                 {editing === "new" ? "Add" : "Save"}
-              </button>
-              <button type="button" className="btn btn-ghost" onClick={() => setEditing(null)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
+              </Button>
+              <Button onClick={() => setEditing(null)}>Cancel</Button>
+            </Row>
+          </Form>
+        </Cell>
+      )}
 
-        <div style={{ borderTop: "1px solid var(--border)", marginTop: 14 }}>
-          {sites.length === 0 && (
-            <p className="muted" style={{ padding: "14px 0" }}>
-              No bindings yet — the server serves its environment repository on every domain.
-            </p>
-          )}
-          {sites.map((s) => (
-            <div className="branch-row" key={s.id}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                <a
-                  className="site-domain"
-                  href={`//${s.domain}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={`Open ${s.domain}`}
-                >
-                  <code>{s.domain}</code> ↗
-                </a>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  {s.repo || "local-only"} {s.brand ? `· ${s.brand}` : ""}
-                </span>
-              </div>
-              <span className={`pill ${s.visibility === "private" ? "pill-private" : ""}`}>
-                {s.visibility}
-              </span>
-              <button className="del-link" style={{ marginLeft: 12 }} onClick={() => startEdit(s)}>
-                edit
-              </button>
-              <button className="del-link" onClick={() => remove(s)}>
-                delete
-              </button>
-            </div>
-          ))}
-        </div>
-      </section>
-    </div>
+      {sites.length === 0 ? (
+        <Cell>
+          <Caption>No bindings yet — the server serves its environment repository on every domain.</Caption>
+        </Cell>
+      ) : (
+        <Cell flush>
+          <List topLine={false}>
+            {sites.map((s) => (
+              <ListItem
+                key={s.id}
+                multiline
+                subtitle={[s.repo || "local-only", s.brand].filter(Boolean).join(" · ")}
+                after={
+                  <Row nowrap>
+                    <Tag tone={s.visibility === "private" ? "strong" : "line"}>{s.visibility}</Tag>
+                    <Button size="s" onClick={() => startEdit(s)}>
+                      Edit
+                    </Button>
+                    <Button size="s" danger onClick={() => remove(s)}>
+                      Delete
+                    </Button>
+                  </Row>
+                }
+              >
+                <Link external href={`//${s.domain}`} target="_blank" title={`Open ${s.domain}`}>
+                  {s.domain}
+                </Link>
+              </ListItem>
+            ))}
+          </List>
+        </Cell>
+      )}
+    </Block>
   );
 }

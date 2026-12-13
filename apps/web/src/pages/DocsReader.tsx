@@ -1,5 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import {
+  Block,
+  Button,
+  Caption,
+  Cell,
+  Code,
+  Highlight,
+  IconEdit,
+  IconFile,
+  IconPlus,
+  IconSearch,
+  Input,
+  List,
+  ListItem,
+  Note,
+  Prose,
+  Row,
+  Select,
+  SideLayout,
+  Spacer,
+  Tag,
+} from "line-ui";
 import { serializeDoc, type Doc, type SearchHit, type TreeItem } from "@spec/core";
 import { api, ApiError, type FileSuggestion, type NewDoc, type DeletedDoc } from "../api";
 import { useAuth } from "../auth";
@@ -9,14 +31,13 @@ import { useBranchParam } from "../hooks";
 import { keepIfSame, useLiveChanges } from "../live";
 import { useBuildVersion } from "../brand";
 import { pathToSlug, slugToPath } from "../docpath";
+import { useAppLink } from "../links";
 import { docsHref, slugFromPath } from "../siteBase";
-import { statusColor } from "../status";
+import { StatusTag } from "../status";
 import { mdToHtml, stripLeadingH1 } from "../markdownConvert";
 import { hydrateEditorImages } from "../assets";
 import { Markdown } from "../components/Markdown";
 import { BranchChanges } from "../components/BranchChanges";
-import { StatusBadge } from "../components/StatusBadge";
-import { Highlight } from "../components/Highlight";
 import { InlineEditor, type EditorInitial } from "../components/InlineEditor";
 import { InlineChanges } from "../components/InlineChanges";
 import { Suggestions } from "../components/Suggestions";
@@ -62,14 +83,6 @@ export function DocsReader() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [searchedFor, setSearchedFor] = useState("");
-
-  // The desktop sidebar has no scrollbar of its own and is decoupled from the
-  // page scroll position: the page never moves the menu. Instead every wheel
-  // scrolls the menu in code (clamped to its content), so it always responds.
-  // The offset persists across doc navigation.
-  const sidebarRef = useRef<HTMLElement>(null);
-  const sidebarScrollRef = useRef<HTMLDivElement>(null);
-  const menuOffsetRef = useRef(0); // current menu scroll offset (px), persisted across nav
 
   const [doc, setDoc] = useState<Doc | null>(null);
   const [loading, setLoading] = useState(true);
@@ -293,63 +306,6 @@ export function DocsReader() {
     return () => clearTimeout(t);
   }, [loading, error, doc, location.hash, location.key]);
 
-  // The menu has no scrollbar; its inner wrapper is translated in code. maxRef
-  // caches the scroll range (recomputed on mount / resize / content change).
-  const maxRef = useRef(0);
-  const isDesktop = () =>
-    typeof window !== "undefined" && window.matchMedia("(min-width: 761px)").matches;
-  // Recompute the scroll range (on mount / resize / content change) and re-apply.
-  const refreshMenu = useCallback(() => {
-    const aside = sidebarRef.current;
-    const inner = sidebarScrollRef.current;
-    if (!aside || !inner) return;
-    if (!isDesktop()) {
-      inner.style.transform = "";
-      maxRef.current = 0;
-      return;
-    }
-    maxRef.current = Math.max(0, inner.scrollHeight - aside.clientHeight);
-    let off = menuOffsetRef.current;
-    if (off > maxRef.current) off = maxRef.current;
-    if (off < 0) off = 0;
-    menuOffsetRef.current = off;
-    inner.style.transform = `translateY(${-off}px)`;
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener("resize", refreshMenu);
-    refreshMenu();
-    return () => window.removeEventListener("resize", refreshMenu);
-  }, [refreshMenu]);
-
-  // Every wheel scrolls the menu (in code), clamped to its own content — so the
-  // menu always responds to scrolling, not only at the page's extremes. The page
-  // still scrolls natively alongside; the menu reaches its end and stops while
-  // the page keeps going.
-  useEffect(() => {
-    const onWheel = (e: WheelEvent) => {
-      if (!isDesktop()) return;
-      const max = maxRef.current;
-      if (max <= 0) return; // menu fits — nothing to scroll
-      let off = menuOffsetRef.current + e.deltaY;
-      if (off < 0) off = 0;
-      else if (off > max) off = max;
-      if (off === menuOffsetRef.current) return;
-      const inner = sidebarScrollRef.current;
-      if (!inner) return;
-      menuOffsetRef.current = off;
-      inner.style.transform = `translateY(${-off}px)`;
-    };
-    window.addEventListener("wheel", onWheel, { passive: true });
-    return () => window.removeEventListener("wheel", onWheel);
-  }, []);
-
-  // Re-measure when the menu's height can change (tree/search/expanded), so the
-  // offset never exceeds the new content and the transform stays correct.
-  useEffect(() => {
-    refreshMenu();
-  }, [refreshMenu, tree, newDocs, hits, expandedDirs, query]);
-
   // Auto-expand the category path leading to the open document.
   useEffect(() => {
     if (!doc?.path) return;
@@ -369,10 +325,8 @@ export function DocsReader() {
     });
   }, [doc?.path]);
 
-  const openDoc = (p: string) => {
-    setSidebarOpen(false);
-    navigate(docsHref(pathToSlug(p), branchQuery));
-  };
+  const appLink = useAppLink();
+  const docLink = (p: string) => appLink(docsHref(pathToSlug(p), branchQuery), () => setSidebarOpen(false));
 
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -421,12 +375,12 @@ export function DocsReader() {
       await api.acceptSuggestion(doc.path, defaultBranch, full, `Add ${doc.path} from ${newDocBranch}`, newDocBranch);
       toast.show(
         <>
-          Added <code>{doc.path}</code> to <code>{defaultBranch}</code>
+          Added <Code>{doc.path}</Code> to <Code>{defaultBranch}</Code>
         </>,
       );
       refresh();
     } catch (err) {
-      toast.show(<>Could not add: {String((err as Error).message)}</>);
+      toast.show(<>Could not add: {String((err as Error).message)}</>, "bad");
     } finally {
       setAcceptingNew(false);
     }
@@ -443,20 +397,19 @@ export function DocsReader() {
       await api.acceptSuggestion(doc.path, defaultBranch, "", `Delete ${doc.path} from ${delBranch}`, delBranch, true);
       toast.show(
         <>
-          Deleted <code>{doc.path}</code> from <code>{defaultBranch}</code>
+          Deleted <Code>{doc.path}</Code> from <Code>{defaultBranch}</Code>
         </>,
       );
       loadTree(true);
       navigate(docsHref("", `?branch=${encodeURIComponent(branch)}`));
     } catch (err) {
-      toast.show(<>Could not delete: {String((err as Error).message)}</>);
+      toast.show(<>Could not delete: {String((err as Error).message)}</>, "bad");
     } finally {
       setDeletingDoc(false);
     }
   };
 
   const fm = doc?.frontmatter;
-  const hlStyle = { ["--hl" as string]: statusColor(String(fm?.status ?? "")) } as CSSProperties;
   // Branch view, whole-new doc: it exists on this branch but not on the default
   // branch (baseDoc fetch 404'd → null once loading settled).
   const isBranchNewDoc = branchView && !!doc && baseDoc === null && !loading && !error;
@@ -482,183 +435,173 @@ export function DocsReader() {
     [],
   );
 
-  return (
-    <div className="docs-shell">
-      <aside ref={sidebarRef} className={`sidebar${sidebarOpen ? " open" : ""}`}>
-       <div className="sidebar-scroll" ref={sidebarScrollRef}>
-        <div className="sb-head">
-          <span className="t">Documentation</span>
-          <button className="sb-close" aria-label="Close" onClick={() => setSidebarOpen(false)}>
-            ✕
-          </button>
-        </div>
-        <div>
-          <label className="lbl">Branch</label>
-          <select className="field" value={branch} onChange={(e) => setBranch(e.target.value)}>
-            {branches.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-        </div>
-        <form onSubmit={runSearch}>
-          <input
-            className="field"
-            placeholder="Search docs…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </form>
+  const menu =
+    hits !== null ? (
+      <>
+        <Cell>
+          <Row>
+            {hits.length} result{hits.length === 1 ? "" : "s"}
+            <Spacer />
+            <Button size="s" mode="text" onClick={clearSearch}>
+              Clear
+            </Button>
+          </Row>
+          {hits.length === 0 && <Caption>No matches for “{searchedFor}”.</Caption>}
+        </Cell>
+        <List topLine={false}>
+          {hits.map((hit) => (
+            <ListItem
+              key={hit.path}
+              multiline
+              subtitle={<Highlight text={hit.snippet} query={searchedFor} />}
+              {...appLink(docsHref(pathToSlug(hit.path), branchQuery), () => {
+                clearSearch();
+                setSidebarOpen(false);
+              })}
+            >
+              <Highlight text={hit.title} query={searchedFor} />
+            </ListItem>
+          ))}
+        </List>
+      </>
+    ) : sidebarItems.length > 0 ? (
+      <DocTree
+        nodes={treeNodes}
+        currentPath={doc?.path}
+        counts={counts}
+        deletions={delByPath}
+        expanded={expandedDirs}
+        link={docLink}
+        onToggle={toggleDir}
+      />
+    ) : (
+      !error && (
+        <Cell line={false}>
+          <Caption>No documents.</Caption>
+        </Cell>
+      )
+    );
 
-        {hits !== null ? (
-          <div className="sb-list">
-            <div className="sb-results-head">
-              <span>
-                {hits.length} result{hits.length === 1 ? "" : "s"}
-              </span>
-              <button onClick={clearSearch}>clear</button>
-            </div>
-            {hits.length === 0 && <div className="sb-empty">No matches for “{searchedFor}”.</div>}
-            {hits.map((hit) => (
-              <div
-                key={hit.path}
-                className="sb-result"
-                onClick={() => {
-                  clearSearch();
-                  openDoc(hit.path);
-                }}
-              >
-                <div className="rt">
-                  <Highlight text={hit.title} query={searchedFor} />
-                </div>
-                <div className="rs">
-                  <Highlight text={hit.snippet} query={searchedFor} />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="sb-list">
-            <DocTree
-              nodes={treeNodes}
-              currentPath={doc?.path}
-              counts={counts}
-              deletions={delByPath}
-              expanded={expandedDirs}
-              onOpen={openDoc}
-              onToggle={toggleDir}
-            />
-            {sidebarItems.length === 0 && !error && <div className="muted">No documents.</div>}
-          </div>
-        )}
-
-        {authed && (
-          <button className="sb-create" onClick={startNew}>
-            + New document
-          </button>
-        )}
-        {buildVersion && (
-          <div className="sb-version" title="Deployed build version">
-            build {buildVersion}
-          </div>
-        )}
-       </div>
-      </aside>
-
-      <main className="doc-main" style={hlStyle}>
-        {mode !== "view" && editorInit ? (
-          <InlineEditor
-            initial={editorInit}
-            isNew={mode === "new"}
-            branch={branch}
-            onCancel={() => {
-              setMode("view");
-              if (mode === "new") void loadDoc();
-            }}
-            onSaved={(savedPath) => {
-              setMode("view");
-              loadTree();
-              navigate(docsHref(pathToSlug(savedPath), branchQuery));
-              void loadDoc();
-            }}
-          />
-        ) : loading || !treeLoaded ? (
-          <EmptyState loading title="Loading…" />
-        ) : error ? (
+  const body = () => {
+    if (mode !== "view" && editorInit) {
+      return (
+        <InlineEditor
+          initial={editorInit}
+          isNew={mode === "new"}
+          branch={branch}
+          onCancel={() => {
+            setMode("view");
+            if (mode === "new") void loadDoc();
+          }}
+          onSaved={(savedPath) => {
+            setMode("view");
+            loadTree();
+            navigate(docsHref(pathToSlug(savedPath), branchQuery));
+            void loadDoc();
+          }}
+        />
+      );
+    }
+    if (loading || !treeLoaded) return <EmptyState loading title="Loading…" />;
+    if (error) {
+      return <EmptyState icon={<IconSearch size={32} />} title="This document isn’t available" subtitle={error} />;
+    }
+    if (!doc || !fm) {
+      if (sidebarItems.length > 0) {
+        return (
           <EmptyState
-            icon="🔍"
-            title="This document isn’t available"
-            subtitle={error}
+            icon={<IconFile size={32} />}
+            title="Select a document"
+            subtitle="Choose a page from the menu to start reading."
           />
-        ) : doc && fm ? (
-          <>
-            <div className="doc-meta">
-              <StatusBadge status={String(fm.status ?? "")} />
-              <span className="pill">v{String(fm.version ?? "0.1.0")}</span>
+        );
+      }
+      return authed ? (
+        <EmptyState
+          icon={<IconFile size={32} />}
+          title="No documents yet"
+          subtitle="This space is empty. Create the first page to get started."
+          action={
+            <Button mode="primary" onClick={startNew}>
+              New document
+            </Button>
+          }
+        />
+      ) : (
+        <EmptyState
+          icon={<IconFile size={32} />}
+          title="No documentation yet"
+          subtitle="This space doesn’t have any pages yet — check back later."
+        />
+      );
+    }
+    return (
+      <>
+        <Block>
+          <Cell>
+            <Row>
+              <StatusTag status={String(fm.status ?? "")} />
+              <Tag>v{String(fm.version ?? "0.1.0")}</Tag>
               {(newDocBranch || isBranchNewDoc) && (
-                <span
-                  className="badge-new"
-                  title={newDocBranch ? `New document proposed on ${newDocBranch}` : `New on ${branch} (not in ${defaultBranch})`}
+                <Tag
+                  tone="accent"
+                  title={
+                    newDocBranch
+                      ? `New document proposed on ${newDocBranch}`
+                      : `New on ${branch} (not in ${defaultBranch})`
+                  }
                 >
-                  NEW
-                </span>
+                  new
+                </Tag>
               )}
-              {Array.isArray(fm.tags) &&
-                fm.tags.map((t) => (
-                  <span key={String(t)} className="tag">
-                    #{String(t)}
-                  </span>
-                ))}
+              {Array.isArray(fm.tags) && fm.tags.map((t) => <Caption key={String(t)}>#{String(t)}</Caption>)}
               {authed && (
-                <button className="btn btn-ghost doc-edit-btn" onClick={startEdit}>
-                  ✎ Edit
-                </button>
+                <>
+                  <Spacer />
+                  <Button size="s" before={<IconEdit size={14} />} onClick={startEdit}>
+                    Edit
+                  </Button>
+                </>
               )}
-            </div>
-            <div className="doc-path">{doc.path}</div>
-            <div className="doc-rule" />
+            </Row>
+            <Caption>{doc.path}</Caption>
+            {delBranch && (
+              <Note
+                mode="error"
+                action={
+                  authed && (
+                    <Button size="s" danger loading={deletingDoc} loadingLabel="Deleting…" onClick={acceptDeletion}>
+                      Accept deletion
+                    </Button>
+                  )
+                }
+              >
+                Proposed for deletion on <Code>{delBranch}</Code>
+              </Note>
+            )}
+            {newDocBranch && authed && (
+              <Note
+                mode="warning"
+                action={
+                  <Button size="s" mode="primary" loading={acceptingNew} loadingLabel="Adding…" onClick={acceptNewDoc}>
+                    Add to {defaultBranch}
+                  </Button>
+                }
+              >
+                New document proposed on <Code>{newDocBranch}</Code>
+              </Note>
+            )}
+          </Cell>
+          <Cell roomy>
             {/* Title fallback: docs are expected to open with a `# H1` (which the
                 body renders). When a doc has no leading H1, show the frontmatter
                 title so the reader isn't title-less. */}
-            {fm?.title && !/^\s*#\s/.test(doc.content) && (
-              <h1>
-                <span className="hl">{String(fm.title)}</span>
-              </h1>
+            {fm.title && !/^\s*#\s/.test(doc.content) && (
+              <Prose>
+                <h1>{String(fm.title)}</h1>
+              </Prose>
             )}
-            {delBranch && (
-              <div className="newdoc-bar del-bar">
-                <span>
-                  Proposed for <b>deletion</b> on <b>{delBranch}</b>
-                </span>
-                {authed && (
-                  <button className="btn btn-bad sp-btn" disabled={deletingDoc} onClick={acceptDeletion}>
-                    {deletingDoc ? "Deleting…" : `Accept deletion`}
-                  </button>
-                )}
-              </div>
-            )}
-            {newDocBranch ? (
-              <>
-                {authed && (
-                  <div className="newdoc-bar">
-                    <span>
-                      New document proposed on <b>{newDocBranch}</b>
-                    </span>
-                    <button
-                      className="btn btn-good sp-btn"
-                      disabled={acceptingNew}
-                      onClick={acceptNewDoc}
-                    >
-                      {acceptingNew ? "Adding…" : `Add to ${defaultBranch}`}
-                    </button>
-                  </div>
-                )}
-                <div className="doc-body">
-                  <Markdown content={doc.content} currentPath={doc.path} branch={newDocBranch} />
-                </div>
-              </>
-            ) : branchView ? (
+            {branchView ? (
               <BranchChanges
                 path={doc.path}
                 base={defaultBranch}
@@ -668,7 +611,7 @@ export function DocsReader() {
                 frontmatter={fm}
                 onReverted={refresh}
               />
-            ) : suggestions.length > 0 ? (
+            ) : !newDocBranch && suggestions.length > 0 ? (
               <InlineChanges
                 path={doc.path}
                 base={branch}
@@ -680,42 +623,61 @@ export function DocsReader() {
                 onEditing={onRewriting}
               />
             ) : (
-              <div className="doc-body">
-                <Markdown content={doc.content} currentPath={doc.path} branch={branch} />
-              </div>
+              <Prose>
+                <Markdown content={doc.content} currentPath={doc.path} branch={newDocBranch ?? branch} />
+              </Prose>
             )}
-            {!branchView && authed && suggestions.length > 0 && (
-              <Suggestions
-                path={doc.path}
-                base={branch}
-                suggestions={suggestions}
-                onResolved={refresh}
-              />
-            )}
-          </>
-        ) : sidebarItems.length === 0 ? (
-          authed ? (
-            <EmptyState
-              icon="📝"
-              title="No documents yet"
-              subtitle="This space is empty. Create the first page to get started."
-              action={
-                <button className="btn btn-primary" onClick={startNew}>
-                  + New document
-                </button>
-              }
-            />
-          ) : (
-            <EmptyState
-              icon="📄"
-              title="No documentation yet"
-              subtitle="This space doesn’t have any pages yet — check back later."
-            />
-          )
-        ) : (
-          <EmptyState icon="📄" title="Select a document" subtitle="Choose a page from the menu to start reading." />
+          </Cell>
+        </Block>
+        {!branchView && authed && suggestions.length > 0 && (
+          <Suggestions path={doc.path} base={branch} suggestions={suggestions} onResolved={refresh} />
         )}
-      </main>
-    </div>
+      </>
+    );
+  };
+
+  return (
+    <SideLayout
+      sideTitle="Documentation"
+      open={sidebarOpen}
+      onClose={() => setSidebarOpen(false)}
+      sideTop={
+        <>
+          <Select
+            aria-label="Branch"
+            value={branch}
+            onChange={setBranch}
+            searchable={branches.length > 8}
+            options={[...new Set([branch, ...branches])].map((b) => ({ value: b, label: b }))}
+          />
+          <form onSubmit={runSearch}>
+            <Input
+              enterKeyHint="search"
+              placeholder="Search docs…"
+              aria-label="Search docs"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </form>
+        </>
+      }
+      side={
+        <>
+          {menu}
+          {(authed || buildVersion) && (
+            <Cell line={false}>
+              {authed && (
+                <Button stretched before={<IconPlus size={16} />} onClick={startNew}>
+                  New document
+                </Button>
+              )}
+              {buildVersion && <Caption title="Deployed build version">build {buildVersion}</Caption>}
+            </Cell>
+          )}
+        </>
+      }
+    >
+      {body()}
+    </SideLayout>
   );
 }
