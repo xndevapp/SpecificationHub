@@ -12,6 +12,7 @@ import {
 } from "@spec/core";
 import { repoFor, type SiteRepo } from "./git.js";
 import { runLint } from "./lintRepo.js";
+import { waitForChange } from "./live.js";
 import { GitError, MergeConflictError, NotFoundError } from "./git.js";
 import * as github from "./github.js";
 import { GitHubError } from "./github.js";
@@ -111,7 +112,11 @@ function ensureRepoUsable(site: SiteContext): SiteContext {
 /** A repo handle for reading (enforces read access). */
 function repoRead(req: Request): { repo: SiteRepo; site: SiteContext } {
   const site = ensureRepoUsable(siteRead(req));
-  return { repo: repoFor(site), site };
+  const repo = repoFor(site);
+  // The revision this response is read from; the page hands it to /changes to
+  // learn when it has gone out of date.
+  req.res?.setHeader("X-Docs-Rev", repo.revision());
+  return { repo, site };
 }
 
 /** A repo handle for writing (caller is already authenticated). */
@@ -301,25 +306,27 @@ export function createRouter(): Router {
     }),
   );
 
+  // ---- Live updates ----
+  // Held open until any branch differs from `since` (or ~25 s pass); the page
+  // then re-reads what it shows and asks again with the new revision.
+  router.get(
+    "/changes",
+    h(async (req, res) => {
+      const { repo } = repoRead(req);
+      const rev = await waitForChange(repo, String(req.query.since ?? ""), (cancel) => res.on("close", cancel));
+      if (res.destroyed) return;
+      res.setHeader("X-Docs-Rev", rev);
+      res.json({ rev });
+    }),
+  );
+
   // ---- Tree ----
   router.get(
     "/tree",
     h((req, res) => {
       const { repo, site } = repoRead(req);
       const branch = (req.query.branch as string) || site.defaultBranch;
-      const files = repo.listMarkdownFiles(branch);
-      const items: TreeItem[] = files.map((path) => {
-        let title = path;
-        let status = "";
-        try {
-          const { frontmatter } = parseFrontmatter(repo.readFile(branch, path));
-          if (frontmatter.title) title = String(frontmatter.title);
-          if (frontmatter.status) status = String(frontmatter.status);
-        } catch {
-          /* leave defaults */
-        }
-        return { path, type: "file", title, status };
-      });
+      const items: TreeItem[] = repo.listDocs(branch);
       res.json({ branch, items });
     }),
   );

@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, type Tokens } from "marked";
 import TurndownService from "turndown";
 
 marked.setOptions({ gfm: true, breaks: false });
@@ -42,6 +42,25 @@ export function mdToHtmlDoc(md: string): string {
 /** Inline Markdown → HTML without a block <p> wrapper (bold/italic/links/code). */
 export function mdInline(md: string): string {
   return marked.parseInline(md ?? "", { async: false }) as string;
+}
+
+/** Source of each top-level element (heading, paragraph, list, table…) of a snippet. */
+export function mdSegments(md: string): string[] {
+  return marked
+    .lexer(md)
+    .filter((t) => t.type !== "space")
+    .map((t) => t.raw.trim())
+    .filter(Boolean);
+}
+
+/** Items of a list block as Markdown of their own (sub-lists etc. un-indented). */
+export function mdList(md: string): { ordered: boolean; start: number; items: string[] } {
+  const list = marked.lexer(md).find((t): t is Tokens.List => t.type === "list");
+  return {
+    ordered: list?.ordered ?? false,
+    start: Number(list?.start || 1),
+    items: (list?.items ?? []).map((i) => `${i.task ? (i.checked ? "☑ " : "☐ ") : ""}${i.text}`.trim()),
+  };
 }
 
 /** HTML (from contenteditable) → Markdown (for saving to Git). */

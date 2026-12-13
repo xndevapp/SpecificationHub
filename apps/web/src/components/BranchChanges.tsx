@@ -5,7 +5,7 @@ import { useAuth } from "../auth";
 import { useToast } from "../toast";
 import { Markdown } from "./Markdown";
 import { rewriteDocLinks } from "../docpath";
-import { applyChanges, changesFor, renderTrackedHtml } from "../trackChanges";
+import { applyChanges, changeParts, changesFor, renderTrackedHtml } from "../trackChanges";
 import { enhanceCodeBlocks, renderMermaid } from "../codeHighlight";
 import { resolveImages } from "../assets";
 import { nextVersion } from "../version";
@@ -32,7 +32,7 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
   // branch): show the content normally — the "NEW" badge lives in the header.
   const isNewDoc = baseBody.trim() === "" && headBody.trim() !== "";
   const [dismissed, setDismissed] = useState<string[]>([]);
-  const [pop, setPop] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [pop, setPop] = useState<{ id: string; part: number; x: number; y: number } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const changes = useMemo(
@@ -77,7 +77,8 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
       setPop(null);
       return;
     }
-    setPop({ id: el.dataset.id!, ...place(el) });
+    const id = el.dataset.id!;
+    setPop({ id, part: changeParts(bodyRef.current, id).indexOf(el), ...place(el) });
   };
 
   // Keep the popover glued to its change while the page scrolls or resizes
@@ -88,10 +89,12 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
     const reposition = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const el = bodyRef.current?.querySelector<HTMLElement>(`.sug[data-id="${pop.id}"]`);
+        const parts = changeParts(bodyRef.current, pop.id);
+        const el = parts[pop.part] ?? parts[0];
         if (el) setPop((p) => (p ? { ...p, ...place(el) } : p));
       });
     };
+    reposition(); // the text around it may just have been updated
     window.addEventListener("scroll", reposition, true);
     window.addEventListener("resize", reposition);
     return () => {
@@ -99,7 +102,15 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
       window.removeEventListener("scroll", reposition, true);
       window.removeEventListener("resize", reposition);
     };
-  }, [pop?.id]);
+  }, [pop?.id, pop?.part, html]);
+
+  // The buttons act on the whole change, so show all of its pieces.
+  useEffect(() => {
+    if (!pop) return;
+    const parts = changeParts(bodyRef.current, pop.id);
+    parts.forEach((el) => el.classList.add("active"));
+    return () => parts.forEach((el) => el.classList.remove("active"));
+  }, [pop?.id, html]);
 
   const revert = async () => {
     const c = current();

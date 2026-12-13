@@ -3,7 +3,7 @@ import { parseFrontmatter, serializeDoc, type FrontMatter } from "@spec/core";
 import type { FileSuggestion } from "../api";
 import { api } from "../api";
 import { useToast } from "../toast";
-import { applyChange, changesFor, renderTrackedHtml, type Change } from "../trackChanges";
+import { applyChange, changeParts, changesFor, renderTrackedHtml, type Change } from "../trackChanges";
 import { rewriteDocLinks } from "../docpath";
 import { enhanceCodeBlocks, renderMermaid } from "../codeHighlight";
 import { resolveImages } from "../assets";
@@ -17,21 +17,29 @@ interface Props {
   suggestions: FileSuggestion[];
   readOnly?: boolean;
   onResolved: () => void;
+  /** Told when the user starts/stops rewriting a change, to hold live updates. */
+  onEditing: (editing: boolean) => void;
 }
 
 interface Pop {
   id: string;
+  part: number; // which of the change's pieces was clicked
   x: number;
   y: number;
 }
 
-export function InlineChanges({ path, base, content, frontmatter, suggestions, readOnly, onResolved }: Props) {
+export function InlineChanges({ path, base, content, frontmatter, suggestions, readOnly, onResolved, onEditing }: Props) {
   const toast = useToast();
   const [dismissed, setDismissed] = useState<string[]>([]);
   const [pop, setPop] = useState<Pop | null>(null);
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    onEditing(editing);
+    return () => onEditing(false);
+  }, [editing, onEditing]);
 
   const changes = useMemo(
     () =>
@@ -81,7 +89,7 @@ export function InlineChanges({ path, base, content, frontmatter, suggestions, r
       return;
     }
     const id = el.dataset.id!;
-    setPop({ id, ...place(el) });
+    setPop({ id, part: changeParts(bodyRef.current, id).indexOf(el), ...place(el) });
     setEditing(false);
   };
 
@@ -93,10 +101,12 @@ export function InlineChanges({ path, base, content, frontmatter, suggestions, r
     const reposition = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const el = bodyRef.current?.querySelector<HTMLElement>(`.sug[data-id="${pop.id}"]`);
+        const parts = changeParts(bodyRef.current, pop.id);
+        const el = parts[pop.part] ?? parts[0];
         if (el) setPop((p) => (p ? { ...p, ...place(el) } : p));
       });
     };
+    reposition(); // the text around it may just have been updated
     window.addEventListener("scroll", reposition, true);
     window.addEventListener("resize", reposition);
     return () => {
@@ -104,7 +114,15 @@ export function InlineChanges({ path, base, content, frontmatter, suggestions, r
       window.removeEventListener("scroll", reposition, true);
       window.removeEventListener("resize", reposition);
     };
-  }, [pop?.id]);
+  }, [pop?.id, pop?.part, html]);
+
+  // The buttons act on the whole change, so show all of its pieces.
+  useEffect(() => {
+    if (!pop) return;
+    const parts = changeParts(bodyRef.current, pop.id);
+    parts.forEach((el) => el.classList.add("active"));
+    return () => parts.forEach((el) => el.classList.remove("active"));
+  }, [pop?.id, html]);
 
   const close = () => {
     setPop(null);

@@ -35,6 +35,10 @@ export class ApiError extends Error {
   }
 }
 
+// Revision of the docs the first loaded data was read at (see live.ts).
+let firstRevision = "";
+export const loadedRevision = (): string => firstRevision;
+
 async function request<T>(
   method: string,
   url: string,
@@ -42,6 +46,7 @@ async function request<T>(
   // Retained for call-site intent; the token is now always sent when present so
   // reads work on private sites too (public endpoints simply ignore it).
   _auth = false,
+  signal?: AbortSignal,
 ): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -50,7 +55,9 @@ async function request<T>(
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal,
   });
+  if (!url.startsWith("/api/changes")) firstRevision ||= res.headers.get("X-Docs-Rev") ?? "";
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
   if (!res.ok) {
@@ -139,6 +146,16 @@ export const api = {
       `/api/branches?name=${encodeURIComponent(name)}`,
       undefined,
       true,
+    ),
+
+  /** Answers once the docs differ from revision `since` (or after ~25 s). */
+  changes: (since: string, signal: AbortSignal) =>
+    request<{ rev: string }>(
+      "GET",
+      `/api/changes?since=${encodeURIComponent(since)}`,
+      undefined,
+      false,
+      signal,
     ),
 
   tree: (branch: string) =>

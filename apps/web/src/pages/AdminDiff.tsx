@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { serializeDoc, type DiffFile } from "@spec/core";
 import { api } from "../api";
 import { useAuth } from "../auth";
+import { keepIfSame, useLiveChanges } from "../live";
 import { useToast } from "../toast";
 
 function DiffPatch({ patch }: { patch: string }) {
@@ -36,36 +37,47 @@ export function AdminDiff() {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string>(""); // path being accepted, or "*" for all
 
+  const loadBranches = async () => {
+    const r = await api.branches();
+    const names = r.branches.map((b) => b.name);
+    setBranches((prev) => keepIfSame(prev, names));
+    setBase(r.default);
+    // Keep the chosen branch while it exists; otherwise open the first one.
+    setHead((h) => (h && names.includes(h) ? h : (names.find((n) => n !== r.default) ?? "")));
+  };
+
   useEffect(() => {
-    api
-      .branches()
-      .then((r) => {
-        const names = r.branches.map((b) => b.name);
-        setBranches(names);
-        setBase(r.default);
-        const other = names.find((n) => n !== r.default);
-        if (other) setHead(other);
-      })
-      .catch((e) => toast.show(String(e.message), "bad"));
+    loadBranches().catch((e) => toast.show(String(e.message), "bad"));
   }, []);
 
-  const run = async (b = base, h = head) => {
-    setFiles(null);
-    if (!h || h === b) return;
-    try {
-      // Only docs whose body meaningfully changed (ignores auto-version/whitespace).
-      const [d, changed] = await Promise.all([api.diff(b, h), api.changedDocs(b, h)]);
-      const keep = new Set(changed.paths);
-      setFiles(d.files.filter((f) => keep.has(f.path)));
+  // Newest load wins: a slower, older response must not overwrite a newer one.
+  const seqRef = useRef(0);
+
+  /** Load the diff. `quiet` updates the list in place, keeping files expanded. */
+  const run = async (quiet = false) => {
+    const seq = ++seqRef.current;
+    if (!quiet) {
+      setFiles(null);
       setOpen(new Set()); // collapsed by default
+    }
+    if (!head || head === base) return;
+    try {
+      // Only docs that meaningfully changed (ignores auto-version/whitespace).
+      const d = await api.diff(base, head);
+      if (seq === seqRef.current) setFiles((prev) => keepIfSame(prev, d.files));
     } catch (e) {
-      toast.show(String((e as Error).message), "bad");
+      if (seq === seqRef.current && !quiet) toast.show(String((e as Error).message), "bad");
     }
   };
 
+  useLiveChanges(() => {
+    loadBranches().catch(() => {});
+    void run(true);
+  });
+
   // Re-run whenever the branch pair changes.
   useEffect(() => {
-    if (head) void run(base, head);
+    void run();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, head]);
 
@@ -96,7 +108,7 @@ export function AdminDiff() {
           Accepted <code>{path}</code> into <code>{base}</code>
         </>,
       );
-      await run();
+      await run(true);
     } catch (e) {
       toast.show(String((e as Error).message), "bad");
     } finally {
@@ -121,7 +133,7 @@ export function AdminDiff() {
           <code>{base}</code>
         </>,
       );
-      await run();
+      await run(true);
     } catch (e) {
       toast.show(String((e as Error).message), "bad");
     } finally {
@@ -160,6 +172,7 @@ export function AdminDiff() {
 
 
       <div style={{ marginTop: 18 }}>
+        {!files && head && <div className="diff-empty">Loading…</div>}
         {files && files.length === 0 && (
           <div className="diff-empty">
             No changes between <code>{head}</code> and <code>{base}</code>.

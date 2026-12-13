@@ -1,5 +1,6 @@
 import { diffArrays } from "diff";
-import { mdToHtmlDoc, mdInline } from "./markdownConvert";
+import { mdToHtmlDoc, mdInline, mdList, mdSegments } from "./markdownConvert";
+import { align, diffTokens, tokenize, tokenizeCode, type Aligned, type Token } from "./textDiff";
 
 /** A "prose" block is a plain paragraph (not heading/list/quote/code/table). */
 const isProse = (b: string) => !/^(#{1,6}\s|>\s|[-*+]\s|\d+\.\s|```|\||\s{4})/.test(b.trim());
@@ -14,17 +15,6 @@ const BULLET = /^\s*([-*+]|\d+\.)\s+/;
 /** A list block — starts with a bullet/number. Items may wrap onto indented
  *  continuation lines, so we don't require every line to be a marker. */
 const isList = (b: string) => BULLET.test(b.trim());
-
-/** Split a list block into items, folding wrapped continuation lines into the
- *  item they belong to (and stripping the leading marker). */
-function listItems(block: string): string[] {
-  const out: string[] = [];
-  for (const raw of block.replace(/\r\n/g, "\n").split("\n")) {
-    if (BULLET.test(raw)) out.push(raw.replace(BULLET, "").trim());
-    else if (raw.trim() && out.length) out[out.length - 1] += " " + raw.trim();
-  }
-  return out;
-}
 
 /** A GitHub-flavoured table block (rows of `| … |` with a `---` separator row). */
 const isTable = (b: string) => {
@@ -57,7 +47,7 @@ export function splitBlocks(md: string): string[] {
     if (b) blocks.push(b);
     cur = [];
   };
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
     const m = line.match(/^\s*(`{3,}|~{3,})/);
     if (fence !== null) {
       cur.push(line);
@@ -66,7 +56,11 @@ export function splitBlocks(md: string): string[] {
       fence = m[1][0]; // opening fence — keep gathering until it closes
       cur.push(line);
     } else if (line.trim() === "") {
-      flush();
+      // Indented text after a blank line still belongs to the list item above.
+      let next = i + 1;
+      while (next < lines.length && lines[next].trim() === "") next++;
+      if (/^(\s{2,}|\t)\S/.test(lines[next] ?? "") && isList(cur[0] ?? "")) cur.push("");
+      else flush();
     } else {
       cur.push(line);
     }
@@ -79,34 +73,107 @@ function joinBlocks(blocks: string[]): string {
   return blocks.join("\n\n") + "\n";
 }
 
-/** Block-level changes of each branch relative to the base content. */
+/** Short non-cryptographic hash (FNV-1a, two lanes) for change ids. */
+function hashText(s: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let i = 0; i < s.length; i++) {
+    a = Math.imul(a ^ s.charCodeAt(i), 0x01000193);
+    b = Math.imul(b ^ s.charCodeAt(i), 0x5bd1e995);
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+
+/** What a block is; only blocks of matching kinds can be versions of each other. */
+function blockKind(b: string): "heading" | "mermaid" | "code" | "table" | "text" {
+  if (isHeading(b)) return "heading";
+  if (isMermaid(b)) return "mermaid";
+  if (isCode(b)) return "code";
+  return isTable(b) ? "table" : "text";
+}
+
+/**
+ * Pair the blocks of a rewritten stretch with their counterparts. A heading
+ * whose wording changed completely still belongs to the text under it, so it is
+ * paired when that text is (or when the stretch ends there, before unchanged text).
+ */
+function alignBlocks(olds: string[], news: string[]): Aligned[] {
+  const pairs = align(olds, news, { compatible: (a, b) => blockKind(a) === blockKind(b) });
+  for (let end = pairs.length; end > 0; end--) {
+    const next = pairs[end];
+    if (next && next.kind !== "same" && next.kind !== "mod") continue;
+    // Unpaired blocks right before `end`: the last removed and last added one.
+    let i = end - 1;
+    let del = -1;
+    let add = -1;
+    for (; i >= 0 && (pairs[i].kind === "del" || pairs[i].kind === "add"); i--) {
+      if (pairs[i].kind === "del" && del < 0) del = i;
+      if (pairs[i].kind === "add" && add < 0) add = i;
+    }
+    const d = pairs[del];
+    const a = pairs[add];
+    if (d?.kind !== "del" || a?.kind !== "add" || !isHeading(d.old) || !isHeading(a.neu)) continue;
+    pairs[Math.max(del, add)] = { kind: "mod", old: d.old, neu: a.neu };
+    pairs.splice(Math.min(del, add), 1);
+  }
+  return pairs;
+}
+
+/**
+ * Changes of each branch relative to the base content, one per block: an edited
+ * block is a "replace" of its own old version, a block without a counterpart is
+ * an "add" or a "del" (neighbouring ones together).
+ */
 export function changesFor(
   baseMd: string,
   branches: { branch: string; headMd: string }[],
 ): Change[] {
   const base = splitBlocks(baseMd);
   const out: Change[] = [];
-  let cid = 0;
+  // Ids come from what the change says, not its position, so an open popover or
+  // a dismissed change keeps meaning the same edit when the page updates live.
+  const seen = new Map<string, number>();
+  const push = (c: Omit<Change, "id">) => {
+    const key = hashText(JSON.stringify([c.branch, c.kind, c.oldBlocks, c.newBlocks]));
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    out.push({ id: n ? `c${key}-${n}` : `c${key}`, ...c });
+  };
   for (const { branch, headMd } of branches) {
     const parts = diffArrays(base, splitBlocks(headMd));
-    let bi = 0;
+    let at = 0; // position in base
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
-      if (part.removed) {
-        const start = bi;
-        bi += part.value.length;
-        const next = parts[i + 1];
-        if (next && next.added) {
-          out.push({ id: `c${cid++}`, branch, kind: "replace", anchor: start, oldBlocks: part.value, newBlocks: next.value });
-          i++;
-        } else {
-          out.push({ id: `c${cid++}`, branch, kind: "del", anchor: start, oldBlocks: part.value, newBlocks: [] });
-        }
-      } else if (part.added) {
-        out.push({ id: `c${cid++}`, branch, kind: "add", anchor: bi, oldBlocks: [], newBlocks: part.value });
-      } else {
-        bi += part.value.length;
+      if (!part.removed && !part.added) {
+        at += part.value.length;
+        continue;
       }
+      const olds = part.removed ? part.value : [];
+      const next = part.removed && parts[i + 1]?.added ? parts[++i] : undefined;
+      const news = part.added ? part.value : (next?.value ?? []);
+      let dels: string[] = [];
+      let adds: string[] = [];
+      const flush = () => {
+        if (dels.length) push({ branch, kind: "del", anchor: at - dels.length, oldBlocks: dels, newBlocks: [] });
+        if (adds.length) push({ branch, kind: "add", anchor: at, oldBlocks: [], newBlocks: adds });
+        dels = [];
+        adds = [];
+      };
+      for (const e of alignBlocks(olds, news)) {
+        if (e.kind === "del") {
+          if (adds.length) flush();
+          dels.push(e.old);
+          at++;
+        } else if (e.kind === "add") {
+          adds.push(e.neu);
+        } else {
+          flush();
+          if (e.kind === "mod")
+            push({ branch, kind: "replace", anchor: at, oldBlocks: [e.old], newBlocks: [e.neu] });
+          at++;
+        }
+      }
+      flush();
     }
   }
   return out;
@@ -114,87 +181,40 @@ export function changesFor(
 
 const escAttr = (s: string) => s.replace(/"/g, "&quot;");
 
-/**
- * Inline replace woven into the paragraph: the common leading/trailing words
- * stay as normal prose; the differing middle becomes ONE <del>old clause</del>
- * + ONE <ins>new clause</ins> inside a clickable .sug span (no word-soup).
- */
 const escHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-// Inline constructs whose markers must never be split across a change boundary —
-// otherwise a stray `**`, `` ` ``, or half a `[label](url)` leaks as literal text
-// (or breaks the markdown). The whole construct stays on one side of the cut.
-const INLINE_CONSTRUCTS = [
-  /!?\[[^\]\n]*\]\([^)\n]*\)/, // links & images
-  /`[^`\n]+`/, // inline code
-  /\*\*[^*\n]+\*\*/, // **strong**
-  /__[^_\n]+__/, // __strong__
-  /~~[^~\n]+~~/, // ~~strike~~
-  /\*[^*\n]+\*/, // *em*
-  /_[^_\n]+_/, // _em_
-];
-
-/** Char ranges of inline constructs in `text` (so a cut never lands inside one). */
-function protectedSpans(text: string): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  for (const base of INLINE_CONSTRUCTS) {
-    const re = new RegExp(base.source, "g");
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text))) spans.push([m.index, m.index + m[0].length]);
+/** Tokens → HTML, with runs of equal emphasis wrapped in their tags. */
+function renderTokens(tokens: Token[], render: (s: string) => string): string {
+  let html = "";
+  for (let i = 0; i < tokens.length; ) {
+    const { style } = tokens[i];
+    let text = "";
+    while (i < tokens.length && tokens[i].style.join() === style.join()) text += tokens[i++].text;
+    html += style.map((t) => `<${t}>`).join("") + render(text) + [...style].reverse().map((t) => `</${t}>`).join("");
   }
-  return spans;
+  return html;
 }
-const insideSpan = (spans: Array<[number, number]>, idx: number) =>
-  spans.some(([a, b]) => idx > a && idx < b);
 
-function clauseInner(
-  c: Change,
-  oldText: string,
-  newText: string,
-  render: (s: string) => string = mdInline,
-): string {
-  const isW = (ch: string | undefined) => !!ch && /\w/.test(ch);
-  const oldSpans = protectedSpans(oldText);
-  const newSpans = protectedSpans(newText);
-  // Character-level common prefix/suffix (handles attached punctuation like
-  // "speed" → "speed, …"), then snap the boundaries to whole-word edges so we
-  // never cut inside a word.
-  let p = 0;
-  while (p < oldText.length && p < newText.length && oldText[p] === newText[p]) p++;
-  while (p > 0 && isW(oldText[p - 1]) && (isW(oldText[p]) || isW(newText[p]))) p--;
-  // …and never cut inside an inline construct (code / **bold** / *em* / links):
-  // keep the whole thing — markers and all — on one side, so markdown stays valid.
-  while (p > 0 && (insideSpan(oldSpans, p) || insideSpan(newSpans, p))) p--;
-  let s = 0;
-  while (
-    s < oldText.length - p &&
-    s < newText.length - p &&
-    oldText[oldText.length - 1 - s] === newText[newText.length - 1 - s]
-  )
-    s++;
-  while (
-    s > 0 &&
-    isW(oldText[oldText.length - s]) &&
-    (isW(oldText[oldText.length - 1 - s]) || isW(newText[newText.length - 1 - s]))
-  )
-    s--;
-  while (
-    s > 0 &&
-    (insideSpan(oldSpans, oldText.length - s) || insideSpan(newSpans, newText.length - s))
-  )
-    s--;
-  const prefix = oldText.slice(0, p);
-  const oldMid = oldText.slice(p, oldText.length - s);
-  const newMid = newText.slice(p, newText.length - s);
-  const suffix = oldText.slice(oldText.length - s);
-  let inner = render(prefix);
-  inner += `<span class="sug" data-id="${c.id}" data-branch="${escAttr(c.branch)}">`;
-  if (oldMid) inner += `<del>${render(oldMid)}</del>`;
-  if (newMid) inner += `<ins>${render(newMid)}</ins>`;
-  inner += `</span>`;
-  inner += render(suffix);
-  return inner;
+/**
+ * Two versions of a text as one: unchanged words stay normal prose, every
+ * changed fragment is <del>old</del><ins>new</ins> in a clickable .sug span.
+ */
+function inlineDiff(c: Change, oldText: string, newText: string, code = false): string {
+  const split = code ? tokenizeCode : tokenize;
+  const render = code ? escHtml : mdInline;
+  let html = "";
+  for (const h of diffTokens(split(oldText), split(newText))) {
+    if (h.kind === "same") {
+      html += renderTokens(h.neu, render);
+      continue;
+    }
+    html += `<span class="sug" data-id="${c.id}" data-branch="${escAttr(c.branch)}">`;
+    if (h.old.length) html += `<del>${renderTokens(h.old, render)}</del>`;
+    if (h.neu.length) html += `<ins>${renderTokens(h.neu, render)}</ins>`;
+    html += `</span>`;
+  }
+  return html;
 }
 
 /** Whole-text add/remove wrapped in one clickable .sug span. */
@@ -205,6 +225,8 @@ function wholeSpan(c: Change, html: string, kind: "ins" | "del"): string {
 const isCode = (b: string) => b.trim().startsWith("```");
 /** A ```mermaid fenced block — rendered as a diagram, never line-diffed as code. */
 const isMermaid = (b: string) => /^```mermaid\b/.test(b.trim());
+const isQuote = (b: string) => b.trim().split("\n").every((l) => /^\s*>/.test(l));
+const unquote = (b: string) => b.trim().split("\n").map((l) => l.replace(/^\s*> ?/, "")).join("\n");
 /** A block that contains a fenced code section anywhere (not necessarily at the start). */
 const hasFence = (b: string) => b.includes("```");
 /** Plain prose safe to diff inline (no fenced code that inline rendering would break). */
@@ -221,11 +243,11 @@ function codeReplace(c: Change, oldBlock: string, newBlock: string): string {
   const a = inner(oldBlock);
   const b = inner(newBlock);
   let out = "";
-  for (const e of alignBy(a, b, similarEntry)) {
-    if (e.kind === "same") out += escHtml(e.old!) + "\n";
-    else if (e.kind === "mod") out += clauseInner(c, e.old!, e.neu!, escHtml) + "\n";
-    else if (e.kind === "del") out += wholeSpan(c, escHtml(e.old!), "del") + "\n";
-    else out += wholeSpan(c, escHtml(e.neu!), "ins") + "\n";
+  for (const e of align(a, b)) {
+    if (e.kind === "same") out += escHtml(e.old) + "\n";
+    else if (e.kind === "mod") out += inlineDiff(c, e.old, e.neu, true) + "\n";
+    else if (e.kind === "del") out += wholeSpan(c, escHtml(e.old), "del") + "\n";
+    else out += wholeSpan(c, escHtml(e.neu), "ins") + "\n";
   }
   return `<pre><code>${out}</code></pre>`;
 }
@@ -240,21 +262,30 @@ function headingReplace(c: Change, oldBlock: string, newBlock: string): string {
   const n = parse(newBlock);
   const lvl = n.level;
   const wrap = (inner: string) => (lvl === 1 ? `<span class="hl">${inner}</span>` : inner);
-  const inner = o.text === n.text ? wrap(mdInline(n.text)) : wrap(clauseInner(c, o.text, n.text));
+  const inner = o.text === n.text ? wrap(mdInline(n.text)) : wrap(inlineDiff(c, o.text, n.text));
   return `<h${lvl}>${inner}</h${lvl}>`;
+}
+
+/** A removed and an added piece of any kind, one after the other. */
+function callout(c: Change, md: string, kind: "del" | "add"): string {
+  return `<div class="sug ${kind}" data-id="${c.id}" data-branch="${escAttr(c.branch)}">${mdToHtmlDoc(md)}</div>`;
 }
 
 /** Render one changed block against its old version, picking the right granularity. */
 function renderReplacePair(c: Change, oldBlock: string, newBlock: string): string {
-  const attrs = `data-id="${c.id}" data-branch="${escAttr(c.branch)}"`;
-  // A heading glued to its body (no blank line between them) lands in one block;
-  // peel the heading off both sides so the change stays inline instead of being
-  // dumped into a struck/green callout.
-  const peel = (b: string) => b.trim().match(/^(#{1,6}\s[^\n]*)\n([\s\S]+)$/);
-  const op = peel(oldBlock);
-  const np = peel(newBlock);
-  if (op && np)
-    return headingReplace(c, op[1], np[1]) + renderReplacePair(c, op[2].trim(), np[2].trim());
+  // Markdown glued together without blank lines (a heading or an intro line
+  // directly above a list) is one block here: compare its parts separately.
+  const os = mdSegments(oldBlock);
+  const ns = mdSegments(newBlock);
+  if (os.length > 1 || ns.length > 1) {
+    return alignBlocks(os, ns)
+      .map((e) => {
+        if (e.kind === "same") return mdToHtmlDoc(e.neu);
+        if (e.kind === "mod") return renderReplacePair(c, e.old, e.neu);
+        return e.kind === "del" ? callout(c, e.old, "del") : callout(c, e.neu, "add");
+      })
+      .join("");
+  }
   if (isHeading(oldBlock) && isHeading(newBlock)) return headingReplace(c, oldBlock, newBlock);
   // Line-diff two plain code blocks — but NOT when mermaid is involved: a
   // ```mermaid block must stay whole so it renders as a diagram (via the callout
@@ -264,109 +295,37 @@ function renderReplacePair(c: Change, oldBlock: string, newBlock: string): strin
   // Inline diffing (prose/list/table) only when neither side hides a code fence —
   // a fence rendered inline would break (literal ``` and mangled markers).
   if (!hasFence(oldBlock) && !hasFence(newBlock)) {
-    if (isProse(oldBlock) && isProse(newBlock)) return `<p>${clauseInner(c, oldBlock, newBlock)}</p>`;
+    if (isProse(oldBlock) && isProse(newBlock)) return `<p>${inlineDiff(c, oldBlock, newBlock)}</p>`;
     if (isList(oldBlock) && isList(newBlock)) return listReplace(c, oldBlock, newBlock);
     if (isTable(oldBlock) && isTable(newBlock)) return tableReplace(c, oldBlock, newBlock);
+    if (isQuote(oldBlock) && isQuote(newBlock))
+      return `<blockquote>${renderReplacePair(c, unquote(oldBlock), unquote(newBlock))}</blockquote>`;
   }
   // Different block kinds, or a block containing a code fence — show as struck
   // old + green new callouts (mdToHtmlDoc renders the fence correctly).
-  return (
-    `<div class="sug del" ${attrs}>${mdToHtmlDoc(oldBlock)}</div>` +
-    `<div class="sug add" ${attrs}>${mdToHtmlDoc(newBlock)}</div>`
-  );
+  return callout(c, oldBlock, "del") + callout(c, newBlock, "add");
 }
 
-/** Pair adjacent removed/added runs so a modified entry is one item (not del+add). */
-function pairDiff(a: string[], b: string[]): { kind: "same" | "add" | "del" | "mod"; old?: string; neu?: string }[] {
-  const out: { kind: "same" | "add" | "del" | "mod"; old?: string; neu?: string }[] = [];
-  const parts = diffArrays(a, b);
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (part.removed) {
-      const next = parts[i + 1];
-      if (next && next.added) {
-        const olds = part.value;
-        const news = next.value;
-        const n = Math.max(olds.length, news.length);
-        for (let k = 0; k < n; k++) {
-          if (k < olds.length && k < news.length) out.push({ kind: "mod", old: olds[k], neu: news[k] });
-          else if (k < olds.length) out.push({ kind: "del", old: olds[k] });
-          else out.push({ kind: "add", neu: news[k] });
-        }
-        i++;
-      } else {
-        for (const v of part.value) out.push({ kind: "del", old: v });
-      }
-    } else if (part.added) {
-      for (const v of part.value) out.push({ kind: "add", neu: v });
-    } else {
-      for (const v of part.value) out.push({ kind: "same", old: v });
-    }
-  }
-  return out;
-}
-
-type Aligned = { kind: "same" | "add" | "del" | "mod"; old?: string; neu?: string };
-
-/**
- * Align two lists of entries by *similarity* (an LCS over `similar`), so a
- * changed entry pairs with its real counterpart even when other entries were
- * inserted/removed around it — index-pairing would otherwise mismatch them.
- */
-function alignBy(olds: string[], news: string[], similar: (a: string, b: string) => boolean): Aligned[] {
-  const m = olds.length;
-  const n = news.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--)
-    for (let j = n - 1; j >= 0; j--)
-      dp[i][j] = similar(olds[i], news[j]) ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-  const out: Aligned[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (similar(olds[i], news[j])) {
-      out.push({ kind: olds[i] === news[j] ? "same" : "mod", old: olds[i], neu: news[j] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ kind: "del", old: olds[i++] });
-    } else {
-      out.push({ kind: "add", neu: news[j++] });
-    }
-  }
-  while (i < m) out.push({ kind: "del", old: olds[i++] });
-  while (j < n) out.push({ kind: "add", neu: news[j++] });
-  return out;
-}
-
-/** Two entries are "the same entry" if they share a label (text before ":") or a real prefix. */
-function similarEntry(x: string, y: string): boolean {
-  const label = (s: string) => {
-    const i = s.indexOf(":");
-    return i > 0 ? s.slice(0, i).trim().toLowerCase() : "";
-  };
-  const lx = label(x);
-  const ly = label(y);
-  if (lx && ly) return lx === ly;
-  let p = 0;
-  while (p < x.length && p < y.length && x[p] === y[p]) p++;
-  return p >= 3 && p >= Math.min(x.length, y.length) * 0.3;
-}
-
-/** Replace a list block item-by-item; only the changed clause/bullet is interactive. */
+/** Replace a list block item-by-item; only the changed words/bullet are interactive. */
 function listReplace(c: Change, oldBlock: string, newBlock: string): string {
-  const ordered = /^\s*\d+\.\s/.test(oldBlock.trim()) || /^\s*\d+\.\s/.test(newBlock.trim());
-  const tag = ordered ? "ol" : "ul";
-  const a = listItems(oldBlock); // wrapped continuation lines folded into each item
-  const b = listItems(newBlock);
+  const a = mdList(oldBlock);
+  const b = mdList(newBlock);
+  const tag = b.ordered ? "ol" : "ul";
+  // The item's own line sits directly in the <li>, without a paragraph around it.
+  const bare = (html: string) => html.trim().replace(/^<p>([\s\S]*?)<\/p>/, "$1");
+  // Sub-lists and tables can't go inside an inline <ins>/<del>: use a callout.
+  const whole = (item: string, kind: "ins" | "del") =>
+    mdSegments(item).length > 1
+      ? callout(c, item, kind === "ins" ? "add" : "del")
+      : wholeSpan(c, bare(mdToHtmlDoc(item)), kind);
   let inner = "";
-  for (const e of alignBy(a, b, similarEntry)) {
-    if (e.kind === "same") inner += `<li>${mdInline(e.old!)}</li>`;
-    else if (e.kind === "mod") inner += `<li>${clauseInner(c, e.old!, e.neu!)}</li>`;
-    else if (e.kind === "del") inner += `<li>${wholeSpan(c, mdInline(e.old!), "del")}</li>`;
-    else inner += `<li>${wholeSpan(c, mdInline(e.neu!), "ins")}</li>`;
+  for (const e of align(a.items, b.items)) {
+    if (e.kind === "same") inner += `<li>${bare(mdToHtmlDoc(e.neu))}</li>`;
+    else if (e.kind === "mod") inner += `<li>${bare(renderReplacePair(c, e.old, e.neu))}</li>`;
+    else if (e.kind === "del") inner += `<li>${whole(e.old, "del")}</li>`;
+    else inner += `<li>${whole(e.neu, "ins")}</li>`;
   }
-  return `<${tag}>${inner}</${tag}>`;
+  return `<${tag}${b.start !== 1 ? ` start="${b.start}"` : ""}>${inner}</${tag}>`;
 }
 
 /** Replace a table block row-by-row; only changed rows/cells are interactive. */
@@ -374,56 +333,44 @@ function tableReplace(c: Change, oldBlock: string, newBlock: string): string {
   const attrs = `data-id="${c.id}" data-branch="${escAttr(c.branch)}"`;
   const rows = (b: string) => b.trim().split("\n").filter((l) => l.includes("|"));
   const cells = (row: string) =>
-    row.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((s) => s.trim());
+    row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((s) => s.trim().replace(/\\\|/g, "|"));
   const a = rows(oldBlock);
   const b = rows(newBlock);
-  const header = cells(b[0] ?? a[0] ?? "");
-  const head = `<thead><tr>${header.map((h) => `<th>${mdInline(h)}</th>`).join("")}</tr></thead>`;
-  const tds = (cs: string[]) => cs.map((x) => `<td>${mdInline(x)}</td>`).join("");
-  // Match rows by *content similarity*, ignoring columns that are constant across
-  // the whole table (e.g. a repeated "2026-Q2" first column). Keying on the first
-  // cell alone wrongly pairs every row when that column repeats, so inserted rows
-  // cascade into bogus per-row "modifications" instead of showing as added rows.
-  const norm = (s: string | undefined) => (s ?? "").trim().toLowerCase();
-  const dataRows = [...a.slice(2), ...b.slice(2)].map(cells);
-  const colCount = dataRows.reduce((m, r) => Math.max(m, r.length), 0);
-  const constant: boolean[] = [];
-  for (let i = 0; i < colCount; i++) {
-    constant[i] = new Set(dataRows.map((r) => norm(r[i]))).size <= 1;
+
+  // Columns may have been added or removed: pair them by their headers, or by
+  // position when the number of columns is the same.
+  type Column = { old?: number; neu?: number };
+  const ah = cells(a[0]);
+  const bh = cells(b[0]);
+  const columns: Column[] = [];
+  if (ah.length === bh.length) bh.forEach((_, i) => columns.push({ old: i, neu: i }));
+  else {
+    let i = 0;
+    let j = 0;
+    for (const e of align(ah, bh))
+      columns.push({
+        old: e.kind === "add" ? undefined : i++,
+        neu: e.kind === "del" ? undefined : j++,
+      });
   }
-  const keyCells = (row: string) => cells(row).filter((_, i) => !constant[i]);
-  const rowSimilar = (x: string, y: string): boolean => {
-    if (x === y) return true;
-    const xc = keyCells(x);
-    const yc = keyCells(y);
-    const n = Math.max(xc.length, yc.length);
-    if (!n) return false;
-    let same = 0;
-    for (let i = 0; i < n; i++) if (norm(xc[i]) === norm(yc[i])) same++;
-    return same / n >= 0.5;
-  };
+  const pair = (oc: string[], nc: string[], tag: "td" | "th") =>
+    columns
+      .map(({ old, neu }) => {
+        const o = old === undefined ? "" : (oc[old] ?? "");
+        const n = neu === undefined ? "" : (nc[neu] ?? "");
+        return `<${tag}>${o === n ? mdInline(n) : inlineDiff(c, o, n)}</${tag}>`;
+      })
+      .join("");
+  const whole = (cs: string[], side: keyof Column) =>
+    columns.map((col) => `<td>${mdInline(cs[col[side] ?? -1] ?? "")}</td>`).join("");
+
   let body = "";
-  for (const e of alignBy(a.slice(2), b.slice(2), rowSimilar)) {
-    if (e.kind === "same") {
-      body += `<tr>${tds(cells(e.old!))}</tr>`;
-    } else if (e.kind === "mod") {
-      const oc = cells(e.old!);
-      const nc = cells(e.neu!);
-      const n = Math.max(oc.length, nc.length);
-      let row = "";
-      for (let k = 0; k < n; k++) {
-        const o = oc[k] ?? "";
-        const nw = nc[k] ?? "";
-        row += o === nw ? `<td>${mdInline(nw)}</td>` : `<td>${clauseInner(c, o, nw)}</td>`;
-      }
-      body += `<tr>${row}</tr>`;
-    } else if (e.kind === "del") {
-      body += `<tr class="sug row-del" ${attrs}>${tds(cells(e.old!))}</tr>`;
-    } else {
-      body += `<tr class="sug row-add" ${attrs}>${tds(cells(e.neu!))}</tr>`;
-    }
+  for (const e of align(a.slice(2), b.slice(2))) {
+    if (e.kind === "same" || e.kind === "mod") body += `<tr>${pair(cells(e.old), cells(e.neu), "td")}</tr>`;
+    else if (e.kind === "del") body += `<tr class="sug row-del" ${attrs}>${whole(cells(e.old), "old")}</tr>`;
+    else body += `<tr class="sug row-add" ${attrs}>${whole(cells(e.neu), "neu")}</tr>`;
   }
-  return `<div class="table-wrap"><table>${head}<tbody>${body}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr>${pair(ah, bh, "th")}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function sugBlock(c: Change): string {
@@ -438,17 +385,7 @@ function sugBlock(c: Change): string {
       ? `<p class="sug del" ${attrs}>${mdInline(c.oldBlocks[0])}</p>`
       : `<div class="sug del" ${attrs}>${mdToHtmlDoc(joinBlocks(c.oldBlocks))}</div>`;
   }
-  // replace — decompose block-by-block so adjacent changed blocks (e.g. a list
-  // followed by a code block) each get the right granularity instead of one
-  // giant struck/green callout.
-  let html = "";
-  for (const e of pairDiff(c.oldBlocks, c.newBlocks)) {
-    if (e.kind === "same") html += mdToHtmlDoc(e.old!);
-    else if (e.kind === "mod") html += renderReplacePair(c, e.old!, e.neu!);
-    else if (e.kind === "del") html += `<div class="sug del" ${attrs}>${mdToHtmlDoc(e.old!)}</div>`;
-    else html += `<div class="sug add" ${attrs}>${mdToHtmlDoc(e.neu!)}</div>`;
-  }
-  return html;
+  return renderReplacePair(c, c.oldBlocks[0], c.newBlocks[0]);
 }
 
 /** Render the document body with the (visible) changes woven inline as track-changes. */
@@ -486,7 +423,9 @@ export function renderTrackedHtml(baseMd: string, changes: Change[]): string {
 /** Apply a set of (non-overlapping vs base) changes to base, highest anchor first. */
 export function applyChanges(baseMd: string, changes: Change[]): string {
   const blocks = splitBlocks(baseMd);
-  for (const c of [...changes].sort((a, b) => b.anchor - a.anchor)) {
+  // At one position, replace/delete the block there before inserting in front of it.
+  const order = (c: Change) => c.anchor * 2 + (c.kind === "add" ? 0 : 1);
+  for (const c of [...changes].sort((a, b) => order(b) - order(a))) {
     if (c.kind === "del") blocks.splice(c.anchor, c.oldBlocks.length);
     else if (c.kind === "add") blocks.splice(c.anchor, 0, ...c.newBlocks);
     else blocks.splice(c.anchor, c.oldBlocks.length, ...c.newBlocks);
@@ -502,4 +441,9 @@ export function applyChange(baseMd: string, change: Change, edited?: string): st
   else if (change.kind === "add") blocks.splice(change.anchor, 0, ...repl);
   else blocks.splice(change.anchor, change.oldBlocks.length, ...repl);
   return joinBlocks(blocks);
+}
+
+/** Every piece of the page that belongs to one change (it may touch several words). */
+export function changeParts(root: HTMLElement | null, id: string): HTMLElement[] {
+  return [...(root?.querySelectorAll<HTMLElement>(".sug") ?? [])].filter((el) => el.dataset.id === id);
 }

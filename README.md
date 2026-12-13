@@ -44,8 +44,12 @@ Markdown in Git → served as a website → edited by people & AI on branches
 - **Backend:** Node.js + TypeScript (Express), serves the built frontend.
 - **Frontend:** React + TypeScript (Vite), `react-markdown`.
 - **Storage:** a **bare Git repository** is the source of truth. Reads use
-  `git show <branch>:<path>`; writes use per-branch worktrees. `main` is only
-  written by the merge endpoint.
+  git objects cached in memory by id (an id's content never changes); writes use
+  per-branch worktrees. `main` is only written by the merge endpoint.
+- **Live pages:** an open docs or Review page keeps one long-poll request
+  (`/api/changes`) and updates in place, menu included, as soon as any branch
+  moves. While a page is open the server also fetches from GitHub every
+  `SYNC_INTERVAL_MS` (10 s by default).
 - **DB:** Postgres (via Drizzle ORM + SQL migrations) for sessions and OAuth
   clients/tokens (not for Markdown). Set `DATABASE_URL`.
 - **Deploy:** a single Docker container on port `8080`.
@@ -289,6 +293,7 @@ Both grant an **admin** principal; the request carries `Authorization: Bearer
 | `GET /api/health`          | public              | health check                         |
 | `GET /api/branches`        | public              | list branches                        |
 | `POST /api/branches`       | editor/admin/ai     | create a branch `{name, from}`       |
+| `GET /api/changes?since=`  | public              | wait for any branch to move (long poll, ≤25 s) |
 | `GET /api/tree?branch=`    | public              | list docs (path/title/status)        |
 | `GET /api/docs?path=&branch=` | public           | read a doc (frontmatter + content)   |
 | `POST /api/docs`           | write               | create a doc (staged)                |

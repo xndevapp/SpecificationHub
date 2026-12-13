@@ -419,11 +419,8 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       try {
         const want = status?.toLowerCase();
         const items = gitlib
-          .listMarkdownFiles(b)
-          .map((path) => {
-            const { frontmatter } = parseFrontmatter(gitlib.readFile(b, path));
-            return { path, title: String(frontmatter.title || path), status: String(frontmatter.status || "") };
-          })
+          .listDocs(b)
+          .map(({ path, title, status }) => ({ path, title, status: String(status) }))
           .filter((i) => !want || i.status.toLowerCase() === want);
         return ok(
           items.length

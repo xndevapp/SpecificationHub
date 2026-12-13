@@ -7,6 +7,16 @@ import { createPatch } from "diff";
 import { config } from "./config.js";
 import type { SiteContext } from "./site.js";
 import {
+  blobOf,
+  changedPaths,
+  derive,
+  isDocPath,
+  LruCache,
+  preloadBlobs,
+  treeOf,
+  type Blob,
+} from "./gitObjects.js";
+import {
   parseFrontmatter,
   promoteOnAccept,
   referencedAssets,
@@ -14,6 +24,7 @@ import {
   stampVersion,
   type DiffFile,
   type SearchHit,
+  type TreeItem,
 } from "@spec/core";
 
 export class GitError extends Error {
@@ -59,6 +70,33 @@ export function redactSecrets(s: string): string {
   return out;
 }
 
+// Commands that never move a branch. Anything not listed counts as a write.
+const READ_ONLY = new Set([
+  "cat-file", "diff", "for-each-ref", "ls-tree", "merge-base", "rev-parse", "show", "show-ref", "status",
+]);
+
+// Bumped after every command that may have moved a branch, so a SiteRepo knows
+// its view of the refs is out of date.
+let mutations = 0;
+const mutationListeners = new Set<() => void>();
+
+/** Call `fn` after any git command that may have changed a repository. */
+export function onRepoMutated(fn: () => void): void {
+  mutationListeners.add(fn);
+}
+
+function noteMutation(): void {
+  mutations++;
+  for (const fn of mutationListeners) fn();
+}
+
+/** The subcommand in an argument list, past any leading `-c key=value`. */
+function subcommand(args: string[]): string {
+  let i = 0;
+  while (args[i] === "-c") i += 2;
+  return args[i] ?? "";
+}
+
 function git(args: string[], opts: { cwd?: string } = {}): string {
   try {
     return execFileSync("git", args, {
@@ -72,6 +110,8 @@ function git(args: string[], opts: { cwd?: string } = {}): string {
     const stdout = e.stdout ? e.stdout.toString() : "";
     const detail = stderr || stdout || e.message || "";
     throw new GitError(redactSecrets(`git ${args.join(" ")} failed: ${detail}`), redactSecrets(detail));
+  } finally {
+    if (!READ_ONLY.has(subcommand(args))) noteMutation();
   }
 }
 
@@ -118,7 +158,10 @@ export type SyncStrategy = "merge" | "prefer-main" | "prefer-mine" | "reset";
 
 // Per-repo `git fetch` throttling state, keyed by repo dir (a SiteRepo is created
 // per request, so this can't live on the instance).
-const fetchState = new Map<string, { lastFetch: number; inFlight: boolean }>();
+const fetchState = new Map<string, { lastFetch: number; inFlight: boolean; error: string }>();
+
+// Finished review diffs by commit pair (weight = characters of patch text).
+const diffCache = new LruCache<DiffFile[]>(16 * 1024 * 1024);
 
 /**
  * All git operations for ONE site (one bare repo + its worktrees). A new instance
@@ -132,10 +175,10 @@ export class SiteRepo {
     return git(args, { cwd: this.site.repoDir });
   }
 
-  /** Like repo(), but returns raw bytes — for binary blobs such as images. */
-  private repoBuf(args: string[]): Buffer {
+  /** Read-only git returning raw bytes (binary blobs, batched reads). */
+  private repoBuf = (args: string[], input?: string): Buffer => {
     try {
-      return execFileSync("git", args, { cwd: this.site.repoDir, maxBuffer: 256 * 1024 * 1024 });
+      return execFileSync("git", args, { cwd: this.site.repoDir, maxBuffer: 256 * 1024 * 1024, input });
     } catch (err) {
       const e = err as { stderr?: Buffer | string; message?: string };
       const stderr = e.stderr ? e.stderr.toString() : "";
@@ -144,6 +187,56 @@ export class SiteRepo {
         redactSecrets(stderr),
       );
     }
+  };
+
+  // Branch → commit, read once and reused until a write moves something. A
+  // SiteRepo lives for one request, so a request sees one consistent snapshot.
+  private refsMemo: { at: number; refs: Map<string, string> } | null = null;
+
+  private refs(): Map<string, string> {
+    if (this.refsMemo?.at === mutations) return this.refsMemo.refs;
+    const refs = new Map<string, string>();
+    const out = this.repo(["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads"]);
+    for (const line of out.split("\n")) {
+      const sp = line.indexOf(" ");
+      if (sp > 0) refs.set(line.slice(sp + 1).trim(), line.slice(0, sp));
+    }
+    this.refsMemo = { at: mutations, refs };
+    return refs;
+  }
+
+  /** Drop the refs snapshot, for a SiteRepo kept longer than one request. */
+  forgetRefs(): void {
+    this.refsMemo = null;
+  }
+
+  /** Short id of the state of ALL branches; differs whenever any of them moved. */
+  revision(): string {
+    const state = [...this.refs()].map(([name, sha]) => `${name} ${sha}`).sort().join("\n");
+    return crypto.createHash("sha256").update(state).digest("hex").slice(0, 16);
+  }
+
+  private commitOf(branch: string): string {
+    const sha = this.refs().get(branch);
+    if (!sha) throw new NotFoundError(`Branch not found: ${branch}`);
+    return sha;
+  }
+
+  private tree(branch: string): Map<string, string> {
+    return treeOf(this.repoBuf, this.commitOf(branch));
+  }
+
+  /** A file's content on a branch, or null when it isn't there. */
+  private blob(branch: string, filePath: string): Blob | null {
+    const id = this.tree(branch).get(filePath);
+    return id ? blobOf(this.repoBuf, id) : null;
+  }
+
+  /** Read these docs (default: all of the branch) in one go before a loop over them. */
+  preloadDocs(branch: string, paths?: string[]): void {
+    const tree = this.tree(branch);
+    const ids = (paths ?? [...tree.keys()].filter(isDocPath)).map((p) => tree.get(p));
+    preloadBlobs(this.repoBuf, ids.filter((id): id is string => Boolean(id)));
   }
 
   get githubEnabled(): boolean {
@@ -192,7 +285,10 @@ export class SiteRepo {
   /** Ensure the bare repo exists (clone from GitHub or init+seed locally). */
   ensure(): void {
     if (fs.existsSync(path.join(this.site.repoDir, "HEAD"))) {
-      if (this.githubEnabled) this.fetchRemote(true);
+      if (this.githubEnabled) {
+        this.trackRemote();
+        this.fetchRemote(true);
+      }
       return;
     }
     fs.mkdirSync(path.dirname(this.site.repoDir), { recursive: true });
@@ -200,9 +296,7 @@ export class SiteRepo {
     if (this.githubEnabled) {
       // GitHub is the source of truth: clone it (token kept out of stored config).
       git([...authArgs(), "clone", "--bare", this.githubRemoteUrl(), this.site.repoDir]);
-      git(["config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"], {
-        cwd: this.site.repoDir,
-      });
+      this.trackRemote();
       if (this.listBranchesNoFetch().length === 0) {
         // Empty GitHub repo — seed it and push the default branch up.
         this.seedInitialCommit();
@@ -214,6 +308,14 @@ export class SiteRepo {
     // Local-only mode: self-contained bare repo seeded from docs/.
     git(["init", "--bare", "-b", this.site.defaultBranch, this.site.repoDir]);
     this.seedInitialCommit();
+  }
+
+  /**
+   * Keep GitHub's branches apart from ours, in refs/remotes/origin/*. Fetching
+   * straight into refs/heads/* fails as a whole once any branch has a worktree.
+   */
+  private trackRemote(): void {
+    this.repo(["config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
   }
 
   /** Default branch as recorded by the repo's HEAD (e.g. main or master). */
@@ -248,41 +350,97 @@ export class SiteRepo {
   fetchRemote(force = false): void {
     if (!this.githubEnabled) return;
     const key = this.site.repoDir;
-    const st = fetchState.get(key) ?? { lastFetch: 0, inFlight: false };
+    const st = fetchState.get(key) ?? { lastFetch: 0, inFlight: false, error: "" };
     fetchState.set(key, st);
 
+    const now = Date.now();
+    if (!force && (st.inFlight || now - st.lastFetch < config.syncIntervalMs)) return;
+    st.lastFetch = now;
+
+    const args = [...authArgs(), "fetch", "--prune", "origin"];
+    const localBefore = new Map(this.refs());
+    const remoteBefore = this.remoteRefs();
+    const done = (error: string) => {
+      // Say so once, not on every attempt while GitHub is unreachable.
+      if (error && error !== st.error) console.warn(`[git] fetch of ${this.site.githubRepo} failed: ${error}`);
+      st.error = error;
+      if (!error) this.adoptRemote(localBefore, remoteBefore);
+    };
+
     if (force) {
-      st.lastFetch = Date.now();
+      let error = "";
       try {
-        git([...authArgs(), "fetch", "origin"], { cwd: this.site.repoDir });
-      } catch {
-        /* ignore */
+        git(args, { cwd: this.site.repoDir });
+      } catch (err) {
+        error = (err as GitError).detail || String(err);
       }
+      done(error);
       return;
     }
 
-    const now = Date.now();
-    if (st.inFlight || now - st.lastFetch < config.syncIntervalMs) return;
-    st.lastFetch = now;
     st.inFlight = true;
-    execFile(
-      "git",
-      [...authArgs(), "fetch", "origin"],
-      { cwd: this.site.repoDir, maxBuffer: 128 * 1024 * 1024 },
-      () => {
-        st.inFlight = false;
-      },
+    execFile("git", args, { cwd: this.site.repoDir, maxBuffer: 128 * 1024 * 1024 }, (err, _out, stderr) => {
+      st.inFlight = false;
+      try {
+        done(err ? redactSecrets(stderr || err.message) : "");
+      } catch (e) {
+        console.warn(`[git] could not apply fetched branches: ${(e as Error).message}`);
+      }
+    });
+  }
+
+  /** GitHub's branches as of the last fetch or push → commit sha. */
+  private remoteRefs(): Map<string, string> {
+    const out = this.repo(["for-each-ref", "--format=%(objectname) %(refname:lstrip=3)", "refs/remotes/origin"]);
+    return new Map(
+      out
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => [l.slice(l.indexOf(" ") + 1), l.slice(0, l.indexOf(" "))]),
     );
+  }
+
+  /**
+   * Move our branches to what was just fetched. Commits that never reached
+   * GitHub stay (the branch is left alone), and so do edits staged in a branch's
+   * worktree. A branch removed on GitHub is kept here.
+   * `localBefore`/`remoteBefore` are both sides as they were before the fetch.
+   */
+  private adoptRemote(localBefore: Map<string, string>, remoteBefore: Map<string, string>): void {
+    const local = new Map(this.refs());
+    for (const [branch, theirs] of this.remoteRefs()) {
+      if (branch === "HEAD") continue; // newer git records the default branch here
+      const ours = local.get(branch);
+      if (ours === theirs) continue;
+      // Changed here while the fetch was running: the fetched state is older.
+      if (ours !== localBefore.get(branch)) continue;
+      try {
+        if (ours && ours !== remoteBefore.get(branch) && !this.isAncestor(ours, theirs)) continue;
+        const dir = this.worktreeDir(branch);
+        if (ours && fs.existsSync(path.join(dir, ".git"))) {
+          // Moves the branch together with its files; refuses (and is retried on
+          // the next fetch) if a file to update has an uncommitted edit.
+          inDir(dir, ["reset", "--keep", theirs]);
+        } else {
+          this.repo(["update-ref", `refs/heads/${branch}`, theirs, ours ?? "0".repeat(theirs.length)]);
+        }
+      } catch (err) {
+        console.warn(`[git] ${branch} stays behind GitHub for now: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private isAncestor(older: string, newer: string): boolean {
+    try {
+      return this.repo(["merge-base", older, newer]).trim() === older;
+    } catch {
+      return false; // unrelated histories
+    }
   }
 
   // ---- branches ----
   private listBranchesNoFetch(): string[] {
-    const out = this.repo(["for-each-ref", "--format=%(refname:short)", "refs/heads"]);
-    return out
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .sort();
+    return [...this.refs().keys()].sort();
   }
 
   listBranches(): string[] {
@@ -291,12 +449,7 @@ export class SiteRepo {
   }
 
   branchExists(name: string): boolean {
-    try {
-      this.repo(["show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
-      return true;
-    } catch {
-      return false;
-    }
+    return this.refs().has(name);
   }
 
   createBranch(name: string, from: string): void {
@@ -337,52 +490,61 @@ export class SiteRepo {
   }
 
   headSha(branch: string): string {
-    return this.repo(["rev-parse", branch]).trim();
+    return this.commitOf(branch);
   }
 
   // ---- files ----
   listMarkdownFiles(branch: string): string[] {
-    this.fetchRemote();
-    if (!this.branchExists(branch)) {
-      throw new NotFoundError(`Branch not found: ${branch}`);
-    }
-    const out = this.repo(["ls-tree", "-r", "--name-only", branch]);
-    return out
-      .split("\n")
-      .map((s) => s.trim())
-      .filter((p) => p.startsWith("docs/") && p.toLowerCase().endsWith(".md"))
-      .sort();
+    return this.listFiles(branch).filter(isDocPath).sort();
   }
 
   /** Every file path tracked on a branch (docs, assets, everything). */
   listFiles(branch: string): string[] {
     this.fetchRemote();
-    if (!this.branchExists(branch)) {
-      throw new NotFoundError(`Branch not found: ${branch}`);
-    }
-    return this.repo(["ls-tree", "-r", "--name-only", branch])
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    return [...this.tree(branch).keys()];
+  }
+
+  /** Every doc of a branch with the title and status from its frontmatter. */
+  listDocs(branch: string): TreeItem[] {
+    const paths = this.listMarkdownFiles(branch);
+    this.preloadDocs(branch, paths);
+    return paths.map((path) => ({ path, type: "file", ...this.docMeta(branch, path) }));
+  }
+
+  /** Title and status of a doc; the path and "" when the frontmatter lacks them. */
+  private docMeta(branch: string, filePath: string): { title: string; status: string } {
+    const blob = this.blob(branch, filePath);
+    const meta = blob && derive(blob, "meta", readMeta);
+    return { title: meta?.title || filePath, status: meta?.status || "" };
   }
 
   fileExists(branch: string, filePath: string): boolean {
-    try {
-      this.repo(["cat-file", "-e", `${branch}:${filePath}`]);
-      return true;
-    } catch {
-      return false;
-    }
+    return this.branchExists(branch) && this.tree(branch).has(filePath);
   }
 
   readFile(branch: string, filePath: string): string {
-    if (!this.branchExists(branch)) {
-      throw new NotFoundError(`Branch not found: ${branch}`);
-    }
-    if (!this.fileExists(branch, filePath)) {
-      throw new NotFoundError(`File not found: ${filePath} on ${branch}`);
-    }
-    return this.repo(["show", `${branch}:${filePath}`]);
+    const blob = this.blob(branch, filePath);
+    if (!blob) throw new NotFoundError(`File not found: ${filePath} on ${branch}`);
+    return blob.text;
+  }
+
+  // Comparison keys of a doc on a branch; a missing doc compares as empty.
+  private bodyKeyOf(branch: string, filePath: string): string {
+    const blob = this.blob(branch, filePath);
+    return blob ? derive(blob, "body", bodyKey) : bodyKey("");
+  }
+
+  private changeKeyOf(branch: string, filePath: string): string {
+    const blob = this.blob(branch, filePath);
+    return blob ? derive(blob, "change", changeKey) : changeKey("");
+  }
+
+  /** Docs touched on `head` since it forked from `base`, both sides preloaded. */
+  private candidates(base: string, head: string): string[] {
+    const { changed } = changedPaths(this.repoBuf, this.commitOf(base), this.commitOf(head));
+    this.preloadDocs(base, changed);
+    this.preloadDocs(head, changed);
+    return changed;
   }
 
   private ensureWorktree(branch: string): string {
@@ -470,7 +632,7 @@ export class SiteRepo {
     if (!this.fileExists(branch, filePath)) {
       throw new NotFoundError(`File not found: ${filePath} on ${branch}`);
     }
-    return this.repoBuf(["show", `${branch}:${filePath}`]);
+    return this.repoBuf(["cat-file", "blob", this.tree(branch).get(filePath)!]);
   }
 
   deleteFileFromBranch(branch: string, filePath: string): void {
@@ -504,8 +666,9 @@ export class SiteRepo {
   // ---- diff / change detection ----
   diff(base: string, head: string): DiffFile[] {
     this.fetchRemote();
-    if (!this.branchExists(base)) throw new NotFoundError(`Branch not found: ${base}`);
-    if (!this.branchExists(head)) throw new NotFoundError(`Branch not found: ${head}`);
+    const pair = `${this.commitOf(base)}...${this.commitOf(head)}`;
+    const cached = diffCache.get(pair);
+    if (cached) return cached;
 
     // Build the patch from the actual current file contents (normalised), NOT a
     // git range. This (a) compares against the real current `base` so a doc that
@@ -534,7 +697,7 @@ export class SiteRepo {
         patch,
       });
     }
-    return files;
+    return diffCache.set(pair, files, files.reduce((n, f) => n + f.patch.length, 1));
   }
 
   merge(base: string, head: string, message: string): CommitResult {
@@ -569,14 +732,13 @@ export class SiteRepo {
   suggestionsForFile(filePath: string, base: string): FileSuggestion[] {
     if (!this.branchExists(base)) throw new NotFoundError(`Branch not found: ${base}`);
     const baseContent = this.fileExists(base, filePath) ? this.readFile(base, filePath) : "";
-    const baseK = bodyKey(baseContent);
+    const baseK = this.bodyKeyOf(base, filePath);
     const result: FileSuggestion[] = [];
     for (const b of this.listBranches()) {
       if (b === base) continue;
       if (!this.fileExists(b, filePath)) continue;
-      const headContent = this.readFile(b, filePath);
-      if (bodyKey(headContent) !== baseK) {
-        result.push({ branch: b, baseContent, headContent });
+      if (this.bodyKeyOf(b, filePath) !== baseK) {
+        result.push({ branch: b, baseContent, headContent: this.readFile(b, filePath) });
       }
     }
     return result;
@@ -588,20 +750,10 @@ export class SiteRepo {
     const counts: Record<string, number> = {};
     for (const b of this.listBranches()) {
       if (b === base) continue;
-      let out: string;
-      try {
-        out = this.repo(["diff", "--name-only", `${base}...${b}`]);
-      } catch {
-        continue;
-      }
-      for (const line of out.split("\n")) {
-        const p = line.trim();
-        if (!p.startsWith("docs/") || !p.toLowerCase().endsWith(".md")) continue;
+      for (const p of this.candidates(base, b)) {
         // Skip files whose body is unchanged (e.g. only the auto-stamped version
         // or cosmetic whitespace differs) — they render as "0 changes".
-        const baseC = this.fileExists(base, p) ? this.readFile(base, p) : "";
-        const headC = this.fileExists(b, p) ? this.readFile(b, p) : "";
-        if (bodyKey(headC) === bodyKey(baseC)) continue;
+        if (this.bodyKeyOf(b, p) === this.bodyKeyOf(base, p)) continue;
         counts[p] = (counts[p] || 0) + 1;
       }
     }
@@ -610,24 +762,10 @@ export class SiteRepo {
 
   /** Docs that meaningfully differ (by body) between `base` and `head`. */
   changedDocsBetween(base: string, head: string): string[] {
-    if (!this.branchExists(base)) throw new NotFoundError(`Branch not found: ${base}`);
-    if (!this.branchExists(head)) throw new NotFoundError(`Branch not found: ${head}`);
-    let out: string;
-    try {
-      out = this.repo(["diff", "--name-only", `${base}...${head}`]);
-    } catch {
-      return [];
-    }
-    const paths: string[] = [];
-    for (const line of out.split("\n")) {
-      const p = line.trim();
-      if (!p.startsWith("docs/") || !p.toLowerCase().endsWith(".md")) continue;
-      const baseC = this.fileExists(base, p) ? this.readFile(base, p) : "";
-      const headC = this.fileExists(head, p) ? this.readFile(head, p) : "";
-      // Body OR status/tags/title differ (version-only/whitespace ignored).
-      if (changeKey(headC) !== changeKey(baseC)) paths.push(p);
-    }
-    return paths;
+    // Body OR status/tags/title differ (version-only/whitespace ignored).
+    return this.candidates(base, head).filter(
+      (p) => this.changeKeyOf(head, p) !== this.changeKeyOf(base, p),
+    );
   }
 
   /** Docs markdown files that exist on some non-base branch but not on `base`. */
@@ -637,19 +775,12 @@ export class SiteRepo {
     const out: NewDoc[] = [];
     for (const b of this.listBranches()) {
       if (b === base) continue;
-      for (const filePath of this.listMarkdownFiles(b)) {
-        if (seen.has(filePath) || this.fileExists(base, filePath)) continue;
+      const added = this.listMarkdownFiles(b).filter((p) => !seen.has(p) && !this.fileExists(base, p));
+      this.preloadDocs(b, added);
+      for (const filePath of added) {
         seen.add(filePath);
-        let title = filePath;
-        let status = "draft";
-        try {
-          const { frontmatter } = parseFrontmatter(this.readFile(b, filePath));
-          title = String(frontmatter.title || filePath);
-          status = String(frontmatter.status || "draft");
-        } catch {
-          /* keep defaults */
-        }
-        out.push({ path: filePath, title, status, branch: b });
+        const { title, status } = this.docMeta(b, filePath);
+        out.push({ path: filePath, title, status: status || "draft", branch: b });
       }
     }
     return out;
@@ -662,31 +793,11 @@ export class SiteRepo {
     const out: { path: string; title: string; branch: string }[] = [];
     for (const b of this.listBranches()) {
       if (b === base) continue;
-      let mb = "";
-      try {
-        mb = this.repo(["merge-base", base, b]).trim();
-      } catch {
-        continue;
-      }
-      if (!mb) continue;
-      let names = "";
-      try {
-        names = this.repo(["diff", "--diff-filter=D", "--name-only", mb, b]);
-      } catch {
-        continue;
-      }
-      for (const line of names.split("\n")) {
-        const p = line.trim();
-        if (!p.startsWith("docs/") || !p.toLowerCase().endsWith(".md")) continue;
+      const { deleted } = changedPaths(this.repoBuf, this.commitOf(base), this.commitOf(b));
+      for (const p of deleted) {
         if (seen.has(p) || !this.fileExists(base, p)) continue; // already gone from base — skip
         seen.add(p);
-        let title = p;
-        try {
-          title = String(parseFrontmatter(this.readFile(base, p)).frontmatter.title || p);
-        } catch {
-          /* keep default */
-        }
-        out.push({ path: p, title, branch: b });
+        out.push({ path: p, title: this.docMeta(base, p).title, branch: b });
       }
     }
     return out;
@@ -699,6 +810,7 @@ export class SiteRepo {
     // Allow filtering by status alone (no query terms).
     if (terms.length === 0 && !wantStatus) return [];
     const hits: SearchHit[] = [];
+    this.preloadDocs(branch);
     for (const filePath of this.listMarkdownFiles(branch)) {
       let raw: string;
       try {
@@ -882,24 +994,10 @@ export class SiteRepo {
     if (branch === base) {
       return { branch, base, upToDate: true, staleFiles: [], conflictFiles: [] };
     }
-    let mb = "";
-    try {
-      mb = this.repo(["merge-base", base, branch]).trim();
-    } catch {
-      mb = "";
-    }
-    const docs = (out: string) =>
-      out
-        .split("\n")
-        .map((s) => s.trim())
-        .filter((p) => p.startsWith("docs/") && p.toLowerCase().endsWith(".md"));
-    const baseChanged = mb ? docs(this.repo(["diff", "--name-only", mb, base])) : [];
-    const branchChanged = new Set(mb ? docs(this.repo(["diff", "--name-only", mb, branch])) : []);
-    const differsNow = (p: string) => {
-      const b = this.fileExists(base, p) ? this.readFile(base, p) : "";
-      const h = this.fileExists(branch, p) ? this.readFile(branch, p) : "";
-      return changeKey(b) !== changeKey(h);
-    };
+    // "Changed on X" = between the merge base and X.
+    const baseChanged = this.candidates(branch, base);
+    const branchChanged = new Set(this.candidates(base, branch));
+    const differsNow = (p: string) => this.changeKeyOf(base, p) !== this.changeKeyOf(branch, p);
     const staleFiles = baseChanged.filter((p) => !branchChanged.has(p) && differsNow(p));
     const conflictFiles = baseChanged.filter((p) => branchChanged.has(p) && differsNow(p));
     return {
@@ -987,6 +1085,16 @@ export function ensureRepo(site: SiteContext): void {
 }
 
 // ---- shared, site-agnostic helpers ----
+
+/** Title and status from a doc's frontmatter ("" for what is missing or unreadable). */
+function readMeta(raw: string): { title: string; status: string } {
+  try {
+    const { frontmatter } = parseFrontmatter(raw);
+    return { title: String(frontmatter.title || ""), status: String(frontmatter.status || "") };
+  } catch {
+    return { title: "", status: "" };
+  }
+}
 
 /**
  * Normalise a doc for review diffing: drop the auto-stamped `version` and

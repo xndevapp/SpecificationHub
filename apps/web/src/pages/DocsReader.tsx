@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { serializeDoc, type Doc, type SearchHit, type TreeItem } from "@spec/core";
-import { api, type FileSuggestion, type NewDoc, type DeletedDoc } from "../api";
+import { api, ApiError, type FileSuggestion, type NewDoc, type DeletedDoc } from "../api";
 import { useAuth } from "../auth";
 import { useLayout } from "../layout";
 import { useToast } from "../toast";
 import { useBranchParam } from "../hooks";
+import { keepIfSame, useLiveChanges } from "../live";
 import { useBuildVersion } from "../brand";
 import { pathToSlug, slugToPath } from "../docpath";
 import { docsHref, slugFromPath } from "../siteBase";
@@ -23,6 +24,14 @@ import { DocTree, buildDocTree } from "../components/DocTree";
 import { EmptyState } from "../components/EmptyState";
 
 type Mode = "view" | "edit" | "new";
+
+/** What the current URL points at, given the menu data loaded so far. */
+type Target =
+  | { kind: "wait" } // not enough loaded to tell
+  | { kind: "empty" } // no documents at all
+  | { kind: "missing" }
+  // `source` is the branch to read from; `isNew` = proposed there, not in main yet.
+  | { kind: "doc"; path: string; source: string; isNew: boolean };
 
 export function DocsReader() {
   const { authed } = useAuth();
@@ -78,124 +87,185 @@ export function DocsReader() {
     return slugFromPath(location.pathname);
   }, [location.pathname]);
 
-  useEffect(() => {
+  const loadBranches = useCallback(() => {
     api
       .branches()
       .then((r) => {
-        setBranches(r.branches.map((b) => b.name));
+        setBranches((prev) => keepIfSame(prev, r.branches.map((b) => b.name)));
         setDefaultBranch(r.default);
       })
       .catch(() => {});
   }, []);
 
-  const loadTree = useCallback(() => {
-    setTreeLoaded(false);
-    api
-      .tree(branch)
-      .then((r) => setTree(r.items))
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setTreeLoaded(true));
-    if (branch !== defaultBranch) {
-      // Branch view: the branch's tree is authoritative (no new-doc lookup).
-      setNewDocs([]);
-      setDelByPath({});
-      setSummaryLoaded(true);
-      api
-        .changedDocs(defaultBranch, branch)
-        .then((d) => {
-          const c: Record<string, number> = {};
-          for (const p of d.paths) c[p] = 1;
-          setCounts(c);
-        })
-        .catch(() => setCounts({}));
-    } else {
-      setSummaryLoaded(false);
-      api
-        .suggestionSummary(branch)
-        .then((r) => {
-          setCounts(r.counts);
-          setNewDocs(r.news ?? []);
-          setDelByPath(Object.fromEntries((r.deletions ?? []).map((d: DeletedDoc) => [d.path, d.branch])));
-        })
-        .catch(() => {
-          setCounts({});
-          setNewDocs([]);
-          setDelByPath({});
-        })
-        .finally(() => setSummaryLoaded(true));
-    }
-  }, [branch, defaultBranch, authed]);
+  useEffect(loadBranches, [loadBranches]);
 
-  useEffect(loadTree, [loadTree]);
+  // Newest load wins: a slower, older response must not overwrite a newer one.
+  const treeSeq = useRef(0);
+  const docSeq = useRef(0);
 
-  const loadDoc = useCallback(() => {
-    const bv = branch !== defaultBranch;
-    if (tree.length === 0 && newDocs.length === 0) {
-      // Nothing to open yet. On the default branch, the only doc(s) might be
-      // pending new docs on a branch — keep loading until the summary arrives
-      // rather than flashing the empty/not-found state.
-      if (!bv && !summaryLoaded) {
-        setLoading(true);
-        return;
+  /** Load the menu. `quiet` updates it in place, keeping what is shown meanwhile. */
+  const loadTree = useCallback(
+    (quiet = false) => {
+      const seq = ++treeSeq.current;
+      const latest = () => seq === treeSeq.current;
+      if (!quiet) setTreeLoaded(false);
+      api
+        .tree(branch)
+        .then((r) => latest() && setTree((prev) => keepIfSame(prev, r.items)))
+        .catch((e) => latest() && !quiet && setError(String(e.message ?? e)))
+        .finally(() => latest() && setTreeLoaded(true));
+
+      const showSummary = (c: Record<string, number>, news: NewDoc[], deletions: DeletedDoc[]) => {
+        if (!latest()) return;
+        setCounts((prev) => keepIfSame(prev, c));
+        setNewDocs((prev) => keepIfSame(prev, news));
+        setDelByPath((prev) => keepIfSame(prev, Object.fromEntries(deletions.map((d) => [d.path, d.branch]))));
+      };
+      const failed = () => {
+        if (!quiet) showSummary({}, [], []);
+      };
+      if (branch !== defaultBranch) {
+        // Branch view: the branch's tree is authoritative (no new-doc lookup).
+        setNewDocs((prev) => keepIfSame(prev, []));
+        setDelByPath((prev) => keepIfSame(prev, {}));
+        setSummaryLoaded(true);
+        api
+          .changedDocs(defaultBranch, branch)
+          .then((d) => showSummary(Object.fromEntries(d.paths.map((p) => [p, 1])), [], []))
+          .catch(failed);
+      } else {
+        if (!quiet) setSummaryLoaded(false);
+        api
+          .suggestionSummary(branch)
+          .then((r) => showSummary(r.counts, r.news ?? [], r.deletions ?? []))
+          .catch(failed)
+          .finally(() => latest() && setSummaryLoaded(true));
       }
-      setLoading(false);
+    },
+    [branch, defaultBranch, authed],
+  );
+
+  useEffect(() => loadTree(), [loadTree]);
+
+  const findTarget = (): Target => {
+    if (!treeLoaded) return { kind: "wait" };
+    const treePaths = tree.map((t) => t.path);
+    const path = slug
+      ? slugToPath(slug, [...treePaths, ...newDocs.map((n) => n.path)])
+      : (treePaths.find((p) => p.includes("00-introduction")) ?? treePaths[0] ?? null);
+    if (path) {
+      // A brand-new file proposed on a branch (in `newDocs`, absent from the
+      // default branch's tree) is read from that branch and shown as new.
+      const nd = treePaths.includes(path) ? undefined : newDocs.find((n) => n.path === path);
+      return { kind: "doc", path, source: nd?.branch ?? branch, isNew: !!nd };
+    }
+    // On the default branch the doc may exist only as a pending new doc on a
+    // branch — wait for the summary before declaring it missing (no flash).
+    if (!branchView && !summaryLoaded) return { kind: "wait" };
+    return tree.length === 0 && newDocs.length === 0 ? { kind: "empty" } : { kind: "missing" };
+  };
+  // Compared by value: a menu refresh that leaves the target alone reloads nothing.
+  const targetKey = JSON.stringify(findTarget());
+
+  // "branch + path" currently on screen; loading it again updates it in place.
+  const shownRef = useRef("");
+  const rewritingRef = useRef(false); // the user is rewriting a suggestion
+  const heldRef = useRef(false); // an update arrived meanwhile
+
+  const loadDoc = useCallback(async () => {
+    const target = JSON.parse(targetKey) as Target;
+    const seq = ++docSeq.current;
+    const clear = () => {
+      shownRef.current = "";
       setDoc(null);
       setBaseDoc(null);
       setSuggestions([]);
       setNewDocBranch(null);
+    };
+    if (target.kind === "wait") {
+      setLoading(true);
       return;
     }
-    setMode("view");
-    setLoading(true);
-    setError("");
-    setDoc(null);
-    setSuggestions([]);
-    setBaseDoc(null);
-    setNewDocBranch(null);
-    const treePaths = tree.map((t) => t.path);
-    const known = [...treePaths, ...newDocs.map((n) => n.path)];
-    let path = slug ? slugToPath(slug, known) : null;
-    if (!path && !slug) path = treePaths.find((p) => p.includes("00-introduction")) ?? treePaths[0] ?? null;
-    if (!path) {
-      // On the default branch the doc may exist only as a pending new doc on a
-      // branch — wait for the summary before declaring it missing (no flash).
-      if (!bv && !summaryLoaded) {
-        setLoading(true);
-        return;
-      }
-      setError(`Document not found: ${slug}`);
+    if (target.kind !== "doc") {
+      clear();
+      if (target.kind === "missing") setError(`Document not found: ${slug}`);
       setLoading(false);
       return;
     }
-    // A brand-new file proposed on a branch (present in `newDocs`, absent from the
-    // default branch's tree) is fetched from that branch and shown read-as-new.
-    const nd = !treePaths.includes(path) ? newDocs.find((n) => n.path === path) : undefined;
-    const sourceBranch = nd ? nd.branch : branch;
-    api
-      .getDoc(sourceBranch, path)
-      .then(async (d) => {
-        setDoc(d);
-        if (nd) {
-          setNewDocBranch(nd.branch);
-        } else if (bv) {
-          // Branch view: diff against the default branch (main) only.
-          try {
-            setBaseDoc(await api.getDoc(defaultBranch, d.path));
-          } catch {
-            setBaseDoc(null);
-          }
-        } else {
-          api
-            .suggestions(d.path, branch)
-            .then((r) => setSuggestions(r.suggestions))
-            .catch(() => setSuggestions([]));
-        }
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
-  }, [slug, branch, defaultBranch, tree, newDocs, summaryLoaded, authed]);
+    const { path, source, isNew } = target;
+    const view = `${branch} ${path}`;
+    const quiet = shownRef.current === view;
+    if (quiet && rewritingRef.current) {
+      heldRef.current = true;
+      return;
+    }
+    if (!quiet) {
+      clear();
+      setMode("view");
+      setLoading(true);
+      setError("");
+    }
+    try {
+      // Branch view diffs against the default branch only; the default branch
+      // shows what every branch proposes for this doc.
+      const [d, base, sugs] = await Promise.all([
+        api.getDoc(source, path),
+        branchView
+          ? api.getDoc(defaultBranch, path).catch((e) => {
+              if (e instanceof ApiError && e.status === 404) return null; // new on this branch
+              throw e;
+            })
+          : null,
+        branchView || isNew
+          ? []
+          : api
+              .suggestions(path, branch)
+              .then((r) => r.suggestions)
+              .catch((e) => {
+                if (quiet) throw e; // keep the ones on screen
+                return [];
+              }),
+      ]);
+      if (seq !== docSeq.current) return;
+      shownRef.current = view;
+      setDoc((prev) => keepIfSame(prev, d));
+      setBaseDoc((prev) => keepIfSame(prev, base));
+      setSuggestions((prev) => keepIfSame(prev, sugs));
+      setNewDocBranch(isNew ? source : null);
+      setError("");
+    } catch (e) {
+      if (seq !== docSeq.current) return;
+      // A failed refresh keeps the page as it is, unless the doc is really gone.
+      if (!quiet || (e instanceof ApiError && e.status === 404)) {
+        clear();
+        setError(String((e as Error).message ?? e));
+      }
+    }
+    setLoading(false);
+  }, [targetKey, slug, branch, branchView, defaultBranch, authed]);
 
-  useEffect(loadDoc, [loadDoc]);
+  useEffect(() => {
+    void loadDoc();
+  }, [loadDoc]);
+
+  /** Bring the menu and the open document up to date without a loading state. */
+  const refresh = () => {
+    loadBranches();
+    loadTree(true);
+    void loadDoc();
+  };
+  useLiveChanges(refresh);
+
+  // Live updates wait while a suggestion is being rewritten, then catch up.
+  const loadDocRef = useRef(loadDoc);
+  loadDocRef.current = loadDoc;
+  const onRewriting = useCallback((rewriting: boolean) => {
+    rewritingRef.current = rewriting;
+    if (!rewriting && heldRef.current) {
+      heldRef.current = false;
+      void loadDocRef.current();
+    }
+  }, []);
 
   // Opening a doc starts the PAGE from the top (a navigation) — unless the URL
   // carries a #heading anchor, in which case the hash-scroll effect below handles
@@ -205,11 +275,15 @@ export function DocsReader() {
   }, [slug, branch]);
 
   // Deep link to a heading: once the doc has rendered, scroll its #anchor into
-  // view (headings carry GitHub-style ids — see Markdown).
+  // view (headings carry GitHub-style ids — see Markdown). Once per navigation:
+  // a live update of the text must not pull the reader back to the anchor.
+  const anchoredRef = useRef("");
   useEffect(() => {
     if (loading || error || !doc) return;
     const id = decodeURIComponent(location.hash.replace(/^#/, ""));
-    if (!id) return;
+    const visit = `${location.key} ${location.hash}`;
+    if (!id || anchoredRef.current === visit) return;
+    anchoredRef.current = visit;
     const scroll = () => {
       const el = document.getElementById(id);
       if (el) el.scrollIntoView({ block: "start" });
@@ -350,8 +424,7 @@ export function DocsReader() {
           Added <code>{doc.path}</code> to <code>{defaultBranch}</code>
         </>,
       );
-      loadTree();
-      loadDoc();
+      refresh();
     } catch (err) {
       toast.show(<>Could not add: {String((err as Error).message)}</>);
     } finally {
@@ -373,7 +446,7 @@ export function DocsReader() {
           Deleted <code>{doc.path}</code> from <code>{defaultBranch}</code>
         </>,
       );
-      loadTree();
+      loadTree(true);
       navigate(docsHref("", `?branch=${encodeURIComponent(branch)}`));
     } catch (err) {
       toast.show(<>Could not delete: {String((err as Error).message)}</>);
@@ -501,13 +574,13 @@ export function DocsReader() {
             branch={branch}
             onCancel={() => {
               setMode("view");
-              if (mode === "new") loadDoc();
+              if (mode === "new") void loadDoc();
             }}
             onSaved={(savedPath) => {
               setMode("view");
               loadTree();
               navigate(docsHref(pathToSlug(savedPath), branchQuery));
-              loadDoc();
+              void loadDoc();
             }}
           />
         ) : loading || !treeLoaded ? (
@@ -593,10 +666,7 @@ export function DocsReader() {
                 baseBody={baseDoc?.content ?? ""}
                 headBody={doc.content}
                 frontmatter={fm}
-                onReverted={() => {
-                  loadDoc();
-                  loadTree();
-                }}
+                onReverted={refresh}
               />
             ) : suggestions.length > 0 ? (
               <InlineChanges
@@ -606,10 +676,8 @@ export function DocsReader() {
                 frontmatter={fm}
                 suggestions={suggestions}
                 readOnly={!authed}
-                onResolved={() => {
-                  loadDoc();
-                  loadTree();
-                }}
+                onResolved={refresh}
+                onEditing={onRewriting}
               />
             ) : (
               <div className="doc-body">
@@ -621,10 +689,7 @@ export function DocsReader() {
                 path={doc.path}
                 base={branch}
                 suggestions={suggestions}
-                onResolved={() => {
-                  loadDoc();
-                  loadTree();
-                }}
+                onResolved={refresh}
               />
             )}
           </>

@@ -11,6 +11,7 @@ export function runLint(
   base: string,
   filter: LintFilter = {},
 ): LintFinding[] {
+  repo.preloadDocs(branch);
   const docs = repo
     .listMarkdownFiles(branch)
     .map((path) => ({ path, raw: repo.readFile(branch, path) }));
