@@ -88,7 +88,7 @@ export function TrackedBody({ html, path, spot, onSpot, children }: Props) {
 
   return (
     <>
-      <Prose ref={bodyRef} html={html} onClick={onClick} />
+      <Prose ref={bodyRef} html={html} zoomImages onClick={onClick} />
       {code.map((c, i) =>
         createPortal(
           <div onClick={onCodeClick}>

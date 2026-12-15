@@ -2,6 +2,8 @@ import { ElementType, FC, HTMLAttributes, ReactNode } from 'react';
 export interface ProseProps extends HTMLAttributes<HTMLDivElement> {
     /** Готовый HTML вместо children (уже безопасный: библиотека его не проверяет). */
     html?: string;
+    /** Нажатие на картинку открывает её во весь экран (`Lightbox`). Картинка внутри ссылки остаётся ссылкой. */
+    zoomImages?: boolean;
 }
 /**
  * Текст документа: оформляет обычные теги внутри — заголовки, списки, таблицы, цитаты, картинки, код. Для

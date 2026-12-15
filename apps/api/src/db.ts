@@ -13,6 +13,8 @@ export interface Principal {
   name: string;
   role: Role;
   allowedBranchPrefixes: string[];
+  /** The connected application, as it registered itself ("ChatGPT"). */
+  clientName?: string | null;
 }
 
 let pool: pg.Pool;
@@ -364,16 +366,23 @@ export async function getRefreshGrant(refreshToken: string): Promise<OAuthGrant 
 export async function resolveOAuthToken(token: string): Promise<Principal | null> {
   const h = hashToken(token);
   const rows = await db
-    .select()
+    .select({ token: schema.oauthTokens, clientName: schema.oauthClients.clientName })
     .from(schema.oauthTokens)
+    .leftJoin(schema.oauthClients, eq(schema.oauthClients.clientId, schema.oauthTokens.clientId))
     .where(and(eq(schema.oauthTokens.tokenHash, h), eq(schema.oauthTokens.kind, "access")));
-  const row = rows[0];
+  const row = rows[0]?.token;
   if (!row) return null;
   if (row.expiresAt && new Date(row.expiresAt).getTime() < Date.now()) {
     await db.delete(schema.oauthTokens).where(eq(schema.oauthTokens.tokenHash, h));
     return null;
   }
-  return { id: "oauth", name: row.username, role: row.role as Role, allowedBranchPrefixes: [] };
+  return {
+    id: "oauth",
+    name: row.username,
+    role: row.role as Role,
+    allowedBranchPrefixes: [],
+    clientName: rows[0].clientName,
+  };
 }
 
 export async function pruneExpiredOAuth(): Promise<void> {

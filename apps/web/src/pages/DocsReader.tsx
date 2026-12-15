@@ -623,7 +623,7 @@ export function DocsReader() {
                 onEditing={onRewriting}
               />
             ) : (
-              <Prose>
+              <Prose zoomImages>
                 <Markdown content={doc.content} currentPath={doc.path} branch={newDocBranch ?? branch} />
               </Prose>
             )}

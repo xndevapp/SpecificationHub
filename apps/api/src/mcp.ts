@@ -21,6 +21,7 @@ import { config } from "./config.js";
 import { resolveSite, hostFromRequest, type SiteContext } from "./site.js";
 import { pickImageExt, decodeImageData, fetchImageFromUrl, MAX_IMAGE_BYTES } from "./images.js";
 import { baseUrl } from "./oauth.js";
+import { assistantBranch, assistantSlug, sessionIdFor, slugOfSession } from "./assistant.js";
 
 // Auth is via `Authorization: Bearer <token>`: an OAuth access token (ChatGPT /
 // Claude connector) or a login session.
@@ -116,7 +117,7 @@ function patchInBody(body: string, find: string, replace: string): BodyEdit {
  * especially important for an empty spec, where the model has no examples to
  * copy from.
  */
-function authoringGuide(site: SiteContext): string {
+function authoringGuide(site: SiteContext, own: string): string {
   const base = site.defaultBranch;
   const statuses = DOC_STATUSES.join(", ");
   return `# ${site.brandName} — authoring guide for AI
@@ -125,15 +126,24 @@ This server hosts a Git-backed Markdown specification. You may READ everything
 freely, but every WRITE is a *proposal* on a branch — never commit to the
 default branch (\`${base}\`). A human reviews and accepts your changes.
 
+## Your branch: \`${own}\`
+This branch belongs to YOU, the assistant — not to a task. Everything you ever
+write here goes to it: every topic, every document, every chat, today and next
+month. So:
+- Leave the \`branch\` argument out. Reads and writes then use your branch by
+  themselves (it is created on your first write; until then reads show \`${base}\`).
+- A new task is NOT a reason for a new branch. There is no tool to create one, and
+  a write to a branch that doesn't exist is refused.
+- Name another branch only when the user tells you to work in that existing one.
+- Your branch may already hold proposals from your earlier or parallel chats.
+  They are waiting for review: build on them, and don't revert, delete or reset
+  what this chat didn't write unless the user asks.
+
 ## Workflow
 1. Look first: \`list_docs\`, \`read_doc\`, \`search_docs\` to learn what exists and
    match the existing style.
-2. Use ONE branch for your whole session — not a branch per task or per file.
-   At the start, pick a single \`ai/<topic>\` name and pass that SAME branch to
-   every write for the rest of the session (it is auto-created from \`${base}\` on
-   first use, or call \`create_branch\` once). Do NOT spin up a new branch for
-   each change: multiple branches editing the same docs collide and make review
-   a mess. One session → one branch → one review.
+2. Write straight to your own branch (see above): just call the write tools
+   without \`branch\`.
 3. Write with the smallest tool that fits:
    - \`save_doc\` — create a new document, or replace a whole one.
    - \`append_section\` — add a \`## Section\` to the end (best for building a doc
@@ -169,7 +179,7 @@ default branch (\`${base}\`). A human reviews and accepts your changes.
    the app, which copies the accepted content into \`${base}\`. Your only job is to
    keep your branch's docs correct and mark them \`review\` when ready.
 5. Verify before you finish. After writing — and ALWAYS right after adding a
-   \`\`\`mermaid diagram or a table — call \`lint_docs\` (pass your \`branch\`) to get
+   \`\`\`mermaid diagram or a table — call \`lint_docs\` to get
    EVERY problem in one shot: invalid frontmatter, broken mermaid (empty / wrong
    diagram type / unbalanced brackets / dangling edges), dead internal links,
    missing image assets, malformed tables. Don't eyeball it — run the command.
@@ -303,21 +313,41 @@ Scope it correctly and keep it tight:
 - Raw HTML in Markdown is NOT rendered — never use \`<div>\`, \`<table>\`, \`<br>\`,
   etc. Use Markdown and Mermaid only.
 - Do not hand-write frontmatter in \`content\`, and do not set \`version\`.
-- Do not write to \`${base}\` — always use an \`ai/*\` branch.
+- Do not write to \`${base}\`, and do not make branches per task — \`${own}\` is yours.
 
 ## Tips
 - Write clear, specific commit \`message\`s — they appear in the review UI.`;
 }
 
-function buildServer(principal: Principal | null, site: SiteContext): McpServer {
+function buildServer(principal: Principal | null, site: SiteContext, own: string): McpServer {
   const server = new McpServer(
     { name: "specification-hub", version: "0.1.0" },
-    { instructions: authoringGuide(site) },
+    { instructions: authoringGuide(site, own) },
   );
   // All tool handlers below operate on THIS request's site (repo selected by the
   // request host). A SiteRepo is cheap to construct per connection.
   const gitlib = gitmod.repoFor(site);
   const base = site.defaultBranch;
+
+  // Without a `branch`, reads see the assistant's own proposals once it has any.
+  const readBranch = (asked?: string): string => asked || (gitlib.branchExists(own) ? own : base);
+  const READ_BRANCH = `Leave out: your own branch (${own}) once it exists, otherwise ${base}`;
+  const WRITE_BRANCH =
+    `Leave out: everything you write goes to your own branch, ${own}. ` +
+    "Pass another EXISTING branch only when the user tells you to work in it; new ones can't be created here.";
+
+  /** Where a write goes, or why it can't go to the branch that was asked for. */
+  const writeBranch = (asked?: string): { branch: string } | { error: string } => {
+    const branch = asked?.trim() || own;
+    const yours = `All your changes, whatever the task, go to your own branch "${own}": repeat the call without \`branch\`.`;
+    if (branch === base) return { error: `Nothing was changed: "${base}" is only updated by review. ${yours}` };
+    const verdict = canWriteBranch(principal!, branch, base);
+    if (!verdict.ok) return { error: verdict.reason ?? "Not allowed" };
+    if (branch !== own && !gitlib.branchExists(branch)) {
+      return { error: `Nothing was changed: there is no branch "${branch}", and branches are not made per task. ${yours}` };
+    }
+    return { branch };
+  };
 
   // Short branch-state warning appended to write results, so the model notices
   // when main has advanced and can reconcile (branch_status / sync_branch)
@@ -348,7 +378,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       outputSchema: { guide: z.string() },
     },
     async () => {
-      const guide = authoringGuide(site);
+      const guide = authoringGuide(site, own);
       return ok(guide, { guide });
     },
   );
@@ -363,7 +393,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         "content); an empty query with a status lists all docs of that status.",
       inputSchema: {
         query: z.string().describe("Text to search for (may be empty if filtering by status)"),
-        branch: z.string().optional().describe(`Branch to search (default: ${base})`),
+        branch: z.string().optional().describe(READ_BRANCH),
         status: z
           .enum(DOC_STATUSES as unknown as [DocStatus, ...DocStatus[]])
           .optional()
@@ -379,7 +409,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       },
     },
     async ({ query, branch, status }) => {
-      const b = branch || base;
+      const b = readBranch(branch);
       try {
         const hits = gitlib.searchDocs(b, query, status);
         return ok(
@@ -400,7 +430,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         "List documentation files on a branch with their title and status. Optionally filter by " +
         "`status` (e.g. status=\"request\" to list documents that ask for content to be written).",
       inputSchema: {
-        branch: z.string().optional().describe(`Branch (default: ${base})`),
+        branch: z.string().optional().describe(READ_BRANCH),
         status: z
           .enum(DOC_STATUSES as unknown as [DocStatus, ...DocStatus[]])
           .optional()
@@ -415,7 +445,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       },
     },
     async ({ branch, status }) => {
-      const b = branch || base;
+      const b = readBranch(branch);
       try {
         const want = status?.toLowerCase();
         const items = gitlib
@@ -446,7 +476,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         "`hasMore`/`nextOffset` in the result.",
       inputSchema: {
         path: z.string().describe("Doc path, e.g. docs/04-gait-cycle/index.md"),
-        branch: z.string().optional().describe(`Branch (default: ${base})`),
+        branch: z.string().optional().describe(READ_BRANCH),
         offset: z.number().int().min(0).optional().describe("First body line to return (0-based, default 0)"),
         limit: z.number().int().min(1).max(2000).optional().describe("Max body lines to return (default 300)"),
       },
@@ -461,11 +491,21 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         totalLines: z.number(),
         hasMore: z.boolean(),
         nextOffset: z.number().nullable(),
+        note: z.string().optional(),
       },
     },
     async ({ path, branch, offset, limit }) => {
-      const b = branch || base;
+      let b = readBranch(branch);
       try {
+        let note: string | undefined;
+        if (b !== base) {
+          const s = gitlib.branchSyncStatus(b, base);
+          if (s.staleFiles.includes(path) || s.conflictFiles.includes(path)) {
+            // New on the base branch since ours was last synced.
+            if (!branch && !gitlib.fileExists(b, path)) b = base;
+            else note = `⚠ ${base} has a newer version of this document than ${b} — see branch_status and sync_branch.`;
+          }
+        }
         const { frontmatter, content } = parseFrontmatter(gitlib.readFile(b, path));
         const lines = content.split("\n");
         const off = Math.max(0, offset ?? 0);
@@ -474,7 +514,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         const hasMore = off + lim < lines.length;
         const nextOffset = hasMore ? off + lim : null;
         const text = slice.join("\n");
-        return ok(text, {
+        const result = {
           path,
           branch: b,
           frontmatter,
@@ -485,7 +525,10 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           totalLines: lines.length,
           hasMore,
           nextOffset,
-        });
+          ...(note ? { note } : {}),
+        };
+        const { content: blocks, structuredContent } = ok(text, result);
+        return { content: note ? [...blocks, { type: "text" as const, text: note }] : blocks, structuredContent };
       } catch (e) {
         return fail(String((e as Error).message));
       }
@@ -496,14 +539,16 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
     "list_branches",
     {
       title: "List branches",
-      description: "List branches in the documentation repository.",
+      description: `List branches in the documentation repository. Yours is ${own}; the others belong to someone else.`,
       inputSchema: {},
-      outputSchema: { default: z.string(), branches: z.array(z.string()) },
+      outputSchema: { default: z.string(), yours: z.string(), branches: z.array(z.string()) },
     },
     async () => {
       try {
         const branches = gitlib.listBranches();
-        return ok(branches.join("\n"), { default: base, branches });
+        const text = branches.map((b) => (b === own ? `${b} (yours)` : b));
+        if (!branches.includes(own)) text.push(`(yours, ${own}, appears with your first edit)`);
+        return ok(text.join("\n"), { default: base, yours: own, branches });
       } catch (e) {
         return fail(String((e as Error).message));
       }
@@ -547,7 +592,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         "the docs changed on BOTH sides (conflictFiles — a real decision). If both are empty the " +
         "branch is current; there is nothing else to reconcile.",
       inputSchema: {
-        branch: z.string().describe("Branch to inspect, e.g. ai/improve-gait"),
+        branch: z.string().optional().describe(`Leave out to inspect your own branch (${own})`),
         base: z.string().optional().describe(`Base branch (default: ${base})`),
       },
       outputSchema: {
@@ -558,9 +603,19 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         conflictFiles: z.array(z.string()),
       },
     },
-    async ({ branch, base: baseArg }) => {
+    async ({ branch: asked, base: baseArg }) => {
       const b = baseArg || base;
+      const branch = asked || own;
       try {
+        if (branch === own && !gitlib.branchExists(own)) {
+          return ok(`You have no proposals waiting; your branch ${own} appears with your first edit.`, {
+            branch,
+            base: b,
+            upToDate: true,
+            staleFiles: [],
+            conflictFiles: [],
+          });
+        }
         const s = gitlib.branchSyncStatus(branch, b);
         const lines: string[] = [];
         if (s.upToDate) {
@@ -590,7 +645,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
         "full render. Filter by `rule`, `severity`, or a `path` substring. Run this after editing — " +
         "especially after writing a mermaid diagram or a table — to confirm the spec is clean.",
       inputSchema: {
-        branch: z.string().optional().describe(`Branch to lint (default: ${base})`),
+        branch: z.string().optional().describe(READ_BRANCH),
         rule: z
           .enum(LINT_RULES as unknown as [LintRule, ...LintRule[]])
           .optional()
@@ -616,7 +671,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       },
     },
     async ({ branch, rule, severity, path }) => {
-      const b = branch || base;
+      const b = readBranch(branch);
       try {
         const findings = runLint(gitlib, b, base, { rule, severity, path });
         const errors = findings.filter((f) => f.severity === "error").length;
@@ -637,32 +692,6 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
   // ---- write tools (require an authenticated principal via OAuth/session) ----
   if (principal) {
     server.registerTool(
-      "create_branch",
-      {
-        title: "Create a branch",
-        description:
-          "Create the branch for this session's proposals (writes never go to the default " +
-          "branch). Create ONE branch per session and reuse it for all your edits — don't make a " +
-          "new branch per task; that splits related changes and collides in review.",
-        inputSchema: {
-          name: z.string().describe("New branch name, e.g. ai/improve-gait"),
-          from: z.string().optional().describe(`Source branch (default: ${base})`),
-        },
-        outputSchema: { name: z.string() },
-      },
-      async ({ name, from }) => {
-        const verdict = canWriteBranch(principal, name, base);
-        if (!verdict.ok) return fail(verdict.reason ?? "Not allowed");
-        try {
-          gitlib.createBranch(name, from || base);
-          return ok(`Created branch ${name} from ${from || base}.`, { name });
-        } catch (e) {
-          return fail(String((e as Error).message));
-        }
-      },
-    );
-
-    server.registerTool(
       "sync_branch",
       {
         title: "Update branch from main",
@@ -673,11 +702,12 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "resolve);\n" +
           "• prefer-main — base wins conflicts;\n" +
           "• prefer-mine — your branch wins conflicts;\n" +
-          "• reset — discard the branch's own changes entirely and match base.\n" +
+          "• reset — discard the branch's own changes entirely and match base, proposals from earlier " +
+          "and parallel chats included: only when the user asks for it.\n" +
           "Run branch_status first; only the docs it lists differ. This is about document content, " +
           "not git commits or pull requests.",
         inputSchema: {
-          branch: z.string().describe("Branch to update (e.g. ai/improve-gait)"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           strategy: z
             .enum(["merge", "prefer-main", "prefer-mine", "reset"])
             .optional()
@@ -692,11 +722,21 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           base: z.string(),
         },
       },
-      async ({ branch, strategy, base: baseArg }) => {
+      async ({ branch: asked, strategy, base: baseArg }) => {
         const b = baseArg || base;
-        const verdict = canWriteBranch(principal, branch, base);
-        if (!verdict.ok) return fail(verdict.reason ?? "Not allowed");
+        const to = writeBranch(asked);
+        if ("error" in to) return fail(to.error);
+        const { branch } = to;
         try {
+          if (branch === own && !gitlib.branchExists(own)) {
+            return ok(`Nothing to sync: your branch ${own} appears with your first edit, made from the current ${base}.`, {
+              strategy: strategy || "merge",
+              merged: true,
+              conflicts: [],
+              branch,
+              base: b,
+            });
+          }
           const r = gitlib.updateBranchFromBase(branch, b, strategy || "merge", principal.name);
           if (!r.merged) {
             return ok(
@@ -718,9 +758,9 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       {
         title: "Save a document (propose an edit)",
         description:
-          "Create or update a document on a branch and commit it. Writes are not allowed on the default branch — use an ai/* branch.",
+          `Create or update a document and commit it to your own branch (${own}) as a proposal for review.`,
         inputSchema: {
-          branch: z.string().describe("Target branch (e.g. ai/improve-gait)"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path, e.g. docs/04-gait-cycle/index.md"),
           title: z.string().describe("Document title"),
           content: z.string().describe("Markdown body of the document"),
@@ -734,9 +774,10 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           sha: z.string(),
         },
       },
-      async ({ branch, path, title, content, status, tags, message }) => {
-        const verdict = canWriteBranch(principal, branch, base);
-        if (!verdict.ok) return fail(verdict.reason ?? "Not allowed");
+      async ({ branch: asked, path, title, content, status, tags, message }) => {
+        const to = writeBranch(asked);
+        if ("error" in to) return fail(to.error);
+        const { branch } = to;
         try {
           if (!gitlib.branchExists(branch)) gitlib.createBranch(branch, base);
           // Version is auto-stamped server-side (time-based); not an AI input.
@@ -768,7 +809,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "which removes it from the base branch). Use this to actually delete an obsolete file — " +
           "don't just mark it `deprecated` and ask for a manual `git rm`.",
         inputSchema: {
-          branch: z.string().describe("Target branch (e.g. ai/cleanup)"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path to delete, e.g. docs/old/index.md"),
           message: z.string().optional().describe("Commit message"),
         },
@@ -779,9 +820,10 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           deleted: z.boolean(),
         },
       },
-      async ({ branch, path, message }) => {
-        const verdict = canWriteBranch(principal, branch, base);
-        if (!verdict.ok) return fail(verdict.reason ?? "Not allowed");
+      async ({ branch: asked, path, message }) => {
+        const to = writeBranch(asked);
+        if ("error" in to) return fail(to.error);
+        const { branch } = to;
         try {
           if (!gitlib.branchExists(branch)) gitlib.createBranch(branch, base);
           if (!gitlib.fileExists(branch, path)) return fail(`Document not found on ${branch}: ${path}`);
@@ -807,13 +849,14 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
       error?: string;
     };
     const editDoc = async (
-      branch: string,
+      asked: string | undefined,
       path: string,
       message: string,
       transform: (body: string, frontmatter: Record<string, unknown>) => EditResult,
     ) => {
-      const verdict = canWriteBranch(principal, branch, base);
-      if (!verdict.ok) return fail(verdict.reason ?? "Not allowed");
+      const to = writeBranch(asked);
+      if ("error" in to) return fail(to.error);
+      const { branch } = to;
       try {
         if (!gitlib.branchExists(branch)) gitlib.createBranch(branch, base);
         if (!gitlib.fileExists(branch, path)) {
@@ -844,7 +887,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "Append a chunk of Markdown to the end of an existing document on a branch. Use this to " +
           "build up a large document in small steps (one section per call) instead of one big save_doc.",
         inputSchema: {
-          branch: z.string().describe("Target branch (e.g. ai/improve-gait)"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path, e.g. docs/04-gait-cycle/index.md"),
           markdown: z.string().describe("Markdown to append (e.g. a new `## Section` and its body)"),
           message: z.string().optional().describe("Commit message"),
@@ -864,7 +907,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "section spans from the matching heading up to the next heading of the same or higher " +
           "level. Provide the full replacement section (including its heading) in `markdown`.",
         inputSchema: {
-          branch: z.string().describe("Target branch"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path"),
           heading: z.string().describe('Heading of the section to replace, e.g. "## Stance phase" or "Stance phase"'),
           markdown: z.string().describe("Full replacement section, normally starting with its heading"),
@@ -886,7 +929,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "Replace every occurrence of an exact text snippet with another in a document. Good for " +
           "small targeted edits without resending the whole document.",
         inputSchema: {
-          branch: z.string().describe("Target branch"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path"),
           find: z.string().describe("Exact text to find (verbatim, may span multiple lines)"),
           replace: z.string().describe("Replacement text"),
@@ -915,7 +958,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "It's transactional: if ANY op fails (heading or text not found), NOTHING is committed and " +
           "you're told which op failed — fix it and resend. Prefer this over several separate calls.",
         inputSchema: {
-          branch: z.string().describe("Target branch (e.g. ai/improve-gait)"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path, e.g. docs/04-gait-cycle/index.md"),
           edits: z
             .array(
@@ -971,7 +1014,7 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
           "`review` or `stable`, retitling, retagging) instead of resending the whole document " +
           "via save_doc. Pass at least one of status/title/tags.",
         inputSchema: {
-          branch: z.string().describe("Target branch (e.g. ai/improve-gait)"),
+          branch: z.string().optional().describe(WRITE_BRANCH),
           path: z.string().describe("Doc path, e.g. docs/04-gait-cycle/index.md"),
           status: z
             .enum(DOC_STATUSES as unknown as [DocStatus, ...DocStatus[]])
@@ -1066,14 +1109,14 @@ function buildServer(principal: Principal | null, site: SiteContext): McpServer 
 /**
  * Mount the MCP server (Streamable HTTP) at /mcp on the given Express app.
  *
- * Stateless: every POST gets a fresh server + transport and no Mcp-Session-Id is
- * issued. The tools keep nothing between requests (all state is in git and the
+ * Stateless: every POST gets a fresh server + transport. The tools keep nothing between requests (all state is in git and the
  * database), and the principal is resolved from the bearer token on every call,
  * so a session would only be a process-memory handle — one that every restart
  * or redeploy threw away, after which clients holding the old id got "No valid
- * session" forever (mcp-remote does not re-initialize on its own). Without
- * sessions a restart is invisible to clients: a stale Mcp-Session-Id header is
- * simply ignored and the request is served.
+ * session" forever (mcp-remote does not re-initialize on its own). So the
+ * Mcp-Session-Id we hand out only carries the application's name (assistant.ts)
+ * and is never checked: a restart is invisible to clients, and a request with an
+ * unknown id or none is served all the same.
  */
 export function registerMcp(app: Express): void {
   if (!config.mcpEnabled) return;
@@ -1107,7 +1150,10 @@ export function registerMcp(app: Express): void {
       }
       // sessionIdGenerator: undefined → stateless; a transport serves exactly one request.
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-      const server = buildServer(principal, site);
+      const introduced = req.body?.method === "initialize" ? assistantSlug(req.body.params?.clientInfo?.name) : null;
+      const slug = introduced ?? slugOfSession(req.header("mcp-session-id")) ?? assistantSlug(principal.clientName);
+      if (introduced) res.setHeader("Mcp-Session-Id", sessionIdFor(introduced));
+      const server = buildServer(principal, site, assistantBranch(slug));
       res.on("close", () => {
         void transport.close();
         void server.close();

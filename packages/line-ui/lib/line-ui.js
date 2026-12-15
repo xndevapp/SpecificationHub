@@ -1,6 +1,6 @@
 import { jsx, jsxs, Fragment } from "react/jsx-runtime";
 import { c as cx } from "./cx-BwSLIKAg.js";
-import { forwardRef, useRef, useState, useLayoutEffect, useEffect, useMemo, useCallback, Fragment as Fragment$1 } from "react";
+import { forwardRef, useRef, useState, useLayoutEffect, useEffect, useMemo, useCallback, Fragment as Fragment$1, useImperativeHandle } from "react";
 import { createPortal } from "react-dom";
 const Line = ({ vertical, side, tone = "grid", thick, className, style }) => {
   const isVertical = side ? side === "left" || side === "right" : !!vertical;
@@ -1643,7 +1643,7 @@ function Choices({
             "data-call": name,
             "data-value": option.value,
             className: cx("lu-pressable lu-choice", option.on && "lu-choice--on", option.dim && "lu-choice--dim"),
-            onClick: () => onPick(option.value),
+            onClick: (event) => onPick(option.value, event),
             onKeyDown: (e) => onKeyDown(e, i),
             children: option.label
           },
@@ -2499,7 +2499,7 @@ const Flyout = ({ open, onClose, anchor, keepOpen, className, children, ...rest 
     const onDown = (e) => {
       var _a, _b, _c;
       const t = e.target;
-      if (((_a = ref.current) == null ? void 0 : _a.contains(t)) || ((_c = (_b = props.current).keepOpen) == null ? void 0 : _c.call(_b, t))) return;
+      if (((_a = ref.current) == null ? void 0 : _a.contains(t)) || t.closest(".lu-lightbox") || ((_c = (_b = props.current).keepOpen) == null ? void 0 : _c.call(_b, t))) return;
       props.current.onClose();
     };
     const onKey = (e) => e.key === "Escape" && props.current.onClose();
@@ -2555,9 +2555,43 @@ const CommandMenu = ({ open, at, items, active, onSelect, ...rest }) => {
     /* @__PURE__ */ jsx(FrameLines, { tone: "strong" })
   ] }), document.body);
 };
-const Prose = forwardRef(({ html, className, children, ...rest }, ref) => {
+const zoomableImage = (target) => target instanceof HTMLImageElement && !target.closest("a") && target.naturalWidth > 0 ? target : null;
+const Prose = forwardRef(({ html, zoomImages, className, children, onClick, onKeyDown, ...rest }, ref) => {
+  const root = useRef(null);
+  const [image, setImg] = useState(null);
+  useImperativeHandle(ref, () => root.current);
+  useEffect(() => {
+    var _a;
+    if (!zoomImages) return;
+    (_a = root.current) == null ? void 0 : _a.querySelectorAll("img").forEach((img) => {
+      if (img.closest("a")) return;
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      if (!img.alt) img.setAttribute("aria-label", labels.enlarge);
+    });
+  });
   const inner = useMemo(() => html === void 0 ? void 0 : { __html: html }, [html]);
-  return inner ? /* @__PURE__ */ jsx("div", { ref, className: cx("lu-prose", className), ...rest, dangerouslySetInnerHTML: inner }) : /* @__PURE__ */ jsx("div", { ref, className: cx("lu-prose", className), ...rest, children });
+  const props = {
+    ...rest,
+    ref: root,
+    className: cx("lu-prose", zoomImages && "lu-prose--zoom", className),
+    onClick: (e) => {
+      onClick == null ? void 0 : onClick(e);
+      const img = zoomImages && !e.defaultPrevented && zoomableImage(e.target);
+      if (img) setImg({ src: img.currentSrc || img.src, alt: img.alt });
+    },
+    onKeyDown: (e) => {
+      onKeyDown == null ? void 0 : onKeyDown(e);
+      const img = zoomImages && !e.defaultPrevented && (e.key === "Enter" || e.key === " ") && zoomableImage(e.target);
+      if (!img) return;
+      e.preventDefault();
+      img.click();
+    }
+  };
+  return /* @__PURE__ */ jsxs(Fragment, { children: [
+    inner ? /* @__PURE__ */ jsx("div", { ...props, dangerouslySetInnerHTML: inner }) : /* @__PURE__ */ jsx("div", { ...props, children }),
+    /* @__PURE__ */ jsx(Lightbox, { open: !!image, onClose: () => setImg(null), "aria-label": (image == null ? void 0 : image.alt) || labels.enlarge, children: /* @__PURE__ */ jsx("div", { className: "lu-lightbox__figure", children: /* @__PURE__ */ jsx("img", { src: image == null ? void 0 : image.src, alt: image == null ? void 0 : image.alt, draggable: false }) }) })
+  ] });
 });
 Prose.displayName = "Prose";
 const Code = ({ className, ...rest }) => /* @__PURE__ */ jsx("code", { className: cx("lu-code-inline", className), ...rest });

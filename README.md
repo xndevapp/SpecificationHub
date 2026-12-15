@@ -204,18 +204,25 @@ MCP client.
   Markdown/Mermaid renders), `search_docs` (word-tokenised; optional `status`
   filter), `list_docs` (optional `status` filter, e.g. list all `request` docs),
   `read_doc` (paginated — `offset`/`limit` lines, returns `hasMore`/`nextOffset`),
-  `list_branches`, `list_suggestions` (read) and `create_branch`, `save_doc`
+  `list_branches`, `list_suggestions`, `branch_status`, `lint_docs` (read) and `save_doc`
   (whole doc), `append_section`, `replace_section`, `patch_doc`, `edit_doc`
   (several appends/replaces/patches in one commit), `set_metadata` (status/
   title/tags only — body untouched)
   (write — confined to `ai/*` branches, never the default branch). The same
   authoring guide is also sent as the MCP server `instructions` on connect.
-  `save_doc`
-  creates the branch if needed, commits, and opens/updates a PR in GitHub mode.
   The incremental edit tools (`append_section`/`replace_section`/`patch_doc`)
   build/modify large documents with small payloads, avoiding client-side size
   limits. The document `version` is auto-stamped by the server (time-based,
   minute granularity) and is never an AI/client input.
+- **One branch per assistant, not per task.** The server gives every AI
+  application its own lasting branch, named after the application:
+  `ai/claude-code`, `ai/chatgpt`, `ai/codex`… (`ai/assistant` if it doesn't say
+  who it is). The tools use it when `branch` is left out, which is what the guide
+  asks for, and create it on the first write. There is no tool to create
+  branches, and a write to one that doesn't exist is refused; a person can make
+  one in the app and tell the assistant to work in it. The name comes from the
+  client's MCP `initialize` and travels in `Mcp-Session-Id`, so nothing is kept
+  in memory (`apps/api/src/assistant.ts`).
 
 ### OAuth (ChatGPT connector)
 
@@ -326,7 +333,7 @@ allowed (edit on a branch, then merge/accept).
 
 ### Example: AI / scripted edit flow
 
-AI assistants edit through the **MCP tools** (`create_branch`, `save_doc`,
+AI assistants edit through the **MCP tools** (`save_doc`, `edit_doc`,
 `append_section`, …) over the OAuth-authenticated `/mcp` connection. For a plain
 script, authenticate once with the admin login to get a session token, then use
 the REST API with `Authorization: Bearer <session-token>`:

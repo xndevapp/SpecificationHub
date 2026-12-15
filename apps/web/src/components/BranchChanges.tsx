@@ -74,7 +74,7 @@ export function BranchChanges({ path, base, branch, baseBody, headBody, frontmat
 
   if (isNewDoc) {
     return (
-      <Prose>
+      <Prose zoomImages>
         <Markdown content={headBody} currentPath={path} branch={branch} />
       </Prose>
     );

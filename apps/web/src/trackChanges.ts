@@ -184,21 +184,32 @@ const escAttr = (s: string) => s.replace(/"/g, "&quot;");
 const escHtml = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** Tokens → HTML, with runs of equal emphasis wrapped in their tags. */
+/**
+ * Tokens → HTML, with runs of equal emphasis wrapped in their tags. Inline code
+ * cut by a change is marked on the cut side, so its pieces join into one.
+ */
 function renderTokens(tokens: Token[], render: (s: string) => string): string {
   let html = "";
   for (let i = 0; i < tokens.length; ) {
-    const { style } = tokens[i];
+    const { style, opens } = tokens[i];
     let text = "";
     while (i < tokens.length && tokens[i].style.join() === style.join()) text += tokens[i++].text;
-    html += style.map((t) => `<${t}>`).join("") + render(text) + [...style].reverse().map((t) => `</${t}>`).join("");
+    const isCode = style.includes("code");
+    const cut = [!opens && "lu-code-inline--cut-start", !tokens[i - 1].closes && "lu-code-inline--cut-end"];
+    const cls = isCode && cut.some(Boolean) ? ` class="${cut.filter(Boolean).join(" ")}"` : "";
+    html +=
+      style.map((t) => (t === "code" ? `<code${cls}>` : `<${t}>`)).join("") +
+      (isCode ? escHtml(text) : render(text)) +
+      [...style].reverse().map((t) => `</${t}>`).join("");
   }
   return html;
 }
 
 /**
  * Two versions of a text as one: unchanged words stay normal prose, every
- * changed fragment is <del>old</del><ins>new</ins> in a clickable .lu-change span.
+ * changed fragment is <del>old</del> <ins>new</ins> in a clickable .lu-change span.
+ * In source code the gap between the two is left to the styles: a space there
+ * would read as part of the code.
  */
 function inlineDiff(c: Change, oldText: string, newText: string, code = false): string {
   const split = code ? tokenizeCode : tokenize;
@@ -211,6 +222,8 @@ function inlineDiff(c: Change, oldText: string, newText: string, code = false): 
     }
     html += `<span class="lu-change" data-id="${c.id}" data-branch="${escAttr(c.branch)}">`;
     if (h.old.length) html += `<del>${renderTokens(h.old, render)}</del>`;
+    const spaced = /\s$/.test(h.old[h.old.length - 1]?.text ?? " ") || /^\s/.test(h.neu[0]?.text ?? " ");
+    if (!code && !spaced) html += " ";
     if (h.neu.length) html += `<ins>${renderTokens(h.neu, render)}</ins>`;
     html += `</span>`;
   }

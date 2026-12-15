@@ -4568,7 +4568,8 @@ button.lu-quote:active {
     text-underline-offset:     3px;
 }
 
-.lu-prose a:focus-visible {
+.lu-prose a:focus-visible,
+.lu-prose--zoom img:focus-visible {
     outline:        var(--lu-line-thick) solid var(--lu-color-line);
     outline-offset: 2px;
 }
@@ -4598,6 +4599,9 @@ button.lu-quote:active {
     margin:     8px 0 16px;
     border:     var(--lu-line) solid var(--lu-color-grid);
 }
+
+.lu-prose--zoom img { cursor: zoom-in; }
+.lu-prose--zoom a img { cursor: inherit; }
 
 /* Таблица — по содержимому, не шире текста; слишком широкая прокручивается внутри себя. Слова в ячейках
    не рвутся («1.12.5» остаётся целым). */
@@ -4639,6 +4643,10 @@ button.lu-quote:active {
     overflow-wrap: anywhere;
 }
 
+/* Код в строке, разрезанный правкой: куски стоят вплотную, как одно целое. */
+.lu-prose code.lu-code-inline--cut-start { padding-left: 0; }
+.lu-prose code.lu-code-inline--cut-end { padding-right: 0; }
+
 /* Код без своего компонента: правится на месте или внутри него правка. */
 .lu-prose pre {
     margin:      0 0 20px;
@@ -4656,6 +4664,14 @@ button.lu-quote:active {
     background: none;
     font-size:  inherit;
 }
+
+/* Колонка не уже самого длинного слова, и для кода тоже: с переносом в любом месте браузер сжимал её до
+   обрывка слова, хотя рядом было место. */
+.lu-prose th code,
+.lu-prose td code { overflow-wrap: normal; }
+
+/* Имя в коде пишется как есть: «recordType», не «RECORDTYPE». */
+.lu-prose th code { text-transform: none; }
 
 .lu-highlight {
     background: var(--lu-color-accent);
@@ -4682,6 +4698,9 @@ button.lu-quote:active {
 }
 
 .lu-change { cursor: pointer; }
+
+/* В коде пробел между старым и новым читался бы как часть кода — поэтому отступ. */
+.lu-prose pre del + ins { margin-left: 0.6em; }
 
 .lu-prose p.lu-change--add,
 .lu-prose p.lu-change--del,
@@ -4712,6 +4731,13 @@ button.lu-quote:active {
     color:                 var(--lu-color-secondary);
     text-decoration:       line-through;
     text-decoration-color: var(--lu-color-negative);
+}
+
+/* Обводка идёт одним контуром, только если строки правки соприкасаются: поле закрывает просвет между ними.
+   Текст от этого не сдвигается. */
+.lu-prose span.lu-change {
+    padding-top:    0.25em;
+    padding-bottom: 0.25em;
 }
 
 .lu-prose .lu-change--active {
@@ -4933,6 +4959,14 @@ button.lu-quote:active {
     width:     100% !important;
     max-width: none !important;
     height:    100% !important;
+}
+
+/* Как и схема, картинка занимает весь экран: в тексте чаще стоят небольшие. */
+.lu-lightbox__figure img {
+    display:    block;
+    width:      100%;
+    height:     100%;
+    object-fit: contain;
 }
 
 .lu-lightbox__bar {

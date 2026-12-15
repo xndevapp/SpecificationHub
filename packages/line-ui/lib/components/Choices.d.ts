@@ -1,4 +1,4 @@
-import { ReactNode } from 'react';
+import { MouseEvent, ReactNode } from 'react';
 export interface ChoiceOption<T extends string | number> {
     value: T;
     label: ReactNode;
@@ -13,7 +13,7 @@ export interface ChoiceOption<T extends string | number> {
 export interface ChoicesProps<T extends string | number> {
     options: ChoiceOption<T>[];
     /** Нажатие на вариант: один из многих или включить/выключить — решает приложение по `on`. */
-    onPick: (value: T) => void;
+    onPick: (value: T, event: MouseEvent<HTMLButtonElement>) => void;
     /** Столбцов в сетке (по умолчанию 3). */
     columns?: number;
     /** Атрибут data-call у кнопок — для проверок скриптом (`[data-call="body"][data-value="2"]`). */
