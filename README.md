@@ -199,7 +199,9 @@ The backend also exposes an **MCP server** (Model Context Protocol, Streamable
 HTTP) at `/mcp`, so it can be added as a connector in ChatGPT (Apps SDK) or any
 MCP client.
 
-- **Endpoint:** `POST https://<host>/mcp` (same server/port as the app).
+- **Endpoint:** `POST https://<host>/docs/mcp` — every specification gives MCP
+  under `/docs`, where its pages are (a site bound to `host/docs` as well as one
+  bound to the bare host). A bare-host site also still answers at `/mcp`.
 - **Tools:** `authoring_guide` (how to write docs here — workflow, fields, what
   Markdown/Mermaid renders), `search_docs` (word-tokenised; optional `status`
   filter), `list_docs` (optional `status` filter, e.g. list all `request` docs),
@@ -240,7 +242,7 @@ An unauthenticated `/mcp` request returns `401` with a `WWW-Authenticate:
 Bearer resource_metadata=...` header so the client starts the flow automatically.
 The access token maps to an **admin** principal (writes allowed on `ai/*`).
 
-**In ChatGPT:** developer mode → add a connector with URL `https://<host>/mcp`.
+**In ChatGPT:** developer mode → add a connector with URL `https://<host>/docs/mcp`.
 ChatGPT discovers OAuth and auto-registers (DCR); on connect it redirects to the
 server's `/oauth/authorize` login — sign in with the admin username/password.
 For a manually-created OAuth client, `token_endpoint_auth_method` is `none`

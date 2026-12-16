@@ -58,6 +58,11 @@ export const RESERVED_PREFIXES = new Set([
   "favicon.svg", "favicon.ico", "robots.txt", "index.html",
 ]);
 
+/** The folder every specification serves its pages and MCP from. */
+const DOCS = "docs";
+/** MCP and OAuth paths under /docs (the pages themselves are /docs/<slug>). */
+const DOCS_APP_ROUTES = /^\/docs\/(mcp|oauth|\.well-known)(\/|$)/i;
+
 /** First path segment of a URL path ("" when there is none). */
 function firstSegment(urlPath: string): string {
   const seg = urlPath.replace(/^\/+/, "").split(/[/?#]/)[0] ?? "";
@@ -96,7 +101,7 @@ export async function resolveSiteForRequest(
     const prefix = wk[2].toLowerCase();
     // ".../oauth-protected-resource/mcp" is the host-level MCP variant, not a site.
     if (prefix !== "mcp") {
-      const site = await resolveSite(`${host}/${prefix}`);
+      const site = (await resolveSite(`${host}/${prefix}`)) ?? (prefix === DOCS ? await resolveSite(host) : null);
       if (site) {
         return {
           site,
@@ -108,6 +113,13 @@ export async function resolveSiteForRequest(
     }
   }
   const site = await resolveSite(host);
+  // Every specification gives MCP under /docs, where its pages are:
+  // https://<host>/docs/mcp. A site bound to the bare host answers there as well
+  // as at /mcp; its OAuth issuer and resource then live under /docs too, so a
+  // client that was given /docs/mcp finds matching metadata.
+  if (site && seg === DOCS && DOCS_APP_ROUTES.test(urlPath)) {
+    return { site, basePath: `/${DOCS}`, key: `${host}/${DOCS}` };
+  }
   return { site, basePath: "", key: host };
 }
 
