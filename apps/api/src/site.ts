@@ -269,7 +269,18 @@ export async function siteMeta(baseKey: string, basePath = "", repoError?: strin
  * (/api, /mcp, /oauth, /.well-known, static, SPA) matches exactly as it does on
  * a bare domain. Must run before those are mounted.
  */
-export function resolveSiteMiddleware(req: Request, _res: Response, next: NextFunction): void {
+export function resolveSiteMiddleware(req: Request, res: Response, next: NextFunction): void {
+  // A copied reader URL can also be an MCP endpoint. Resolve it exactly like
+  // /docs/mcp for both kinds of binding. Browser navigation still gets the SPA.
+  if (config.mcpEnabled && /^\/docs\/?$/.test(req.path)) {
+    res.vary("Accept").vary("MCP-Protocol-Version");
+    // Codex probes with Accept: */* and a protocol version before logging in.
+    const mcpGet = req.method === "GET" &&
+      (req.get("MCP-Protocol-Version") || /\btext\/event-stream\b/i.test(req.get("Accept") ?? ""));
+    if (req.method === "POST" || req.method === "DELETE" || mcpGet) {
+      req.url = "/docs/mcp" + req.url.slice(req.path.length);
+    }
+  }
   resolveSiteForRequest(hostFromRequest(req), req.path)
     .then(({ site, basePath, rewrite }) => {
       req.site = site;

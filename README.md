@@ -193,15 +193,28 @@ correctly (it normally is, from the repo HEAD).
 
 Without these vars the app runs in self-contained local mode (no network needed).
 
-## Connect to ChatGPT (MCP)
+## Connect to Codex or ChatGPT (MCP)
 
 The backend also exposes an **MCP server** (Model Context Protocol, Streamable
 HTTP) at `/mcp`, so it can be added as a connector in ChatGPT (Apps SDK) or any
 MCP client.
 
-- **Endpoint:** `POST https://<host>/docs/mcp` — every specification gives MCP
-  under `/docs`, where its pages are (a site bound to `host/docs` as well as one
-  bound to the bare host). A bare-host site also still answers at `/mcp`.
+For Codex, replace the example name and host for each site and sign in when
+prompted. Use a separate server name for each documentation site.
+
+```bash
+codex mcp add handbook --url https://example.com/docs/mcp
+```
+
+The preferred endpoint is `https://<host>/docs/mcp` for both bare hosts and
+sites bound to `host/docs`. The reader home URLs `/docs` and `/docs/` also accept
+MCP requests with the same OAuth sign-in. Opening them in a browser still
+shows the reader. Bare hosts continue to support `/mcp`. For a custom site
+prefix such as `/handbook`, use `/handbook/mcp`.
+
+Run `npm -w @spec/api test` with Node 22.3+ to check routing and OAuth discovery
+locally without Postgres or GitHub.
+
 - **Tools:** `authoring_guide` (how to write docs here — workflow, fields, what
   Markdown/Mermaid renders), `search_docs` (word-tokenised; optional `status`
   filter), `list_docs` (optional `status` filter, e.g. list all `request` docs),
@@ -249,8 +262,9 @@ For a manually-created OAuth client, `token_endpoint_auth_method` is `none`
 (public client, PKCE only).
 
 > The server must be reachable at a public **HTTPS** URL. Behind a reverse proxy
-> the metadata URLs are derived from `X-Forwarded-Proto`/`X-Forwarded-Host`; set
-> `PUBLIC_URL` to force the exact base (e.g. `https://docs.example.com`).
+> preserve the public host in `X-Forwarded-Host` or `Host` and forward the site
+> prefix intact. Public domains use HTTPS by default. `PUBLIC_PROTO` overrides
+> the scheme.
 
 Set `MCP_ENABLED=false` to disable both the MCP endpoint and the OAuth server.
 

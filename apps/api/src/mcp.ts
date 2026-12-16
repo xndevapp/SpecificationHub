@@ -20,7 +20,7 @@ import { resolveSession, resolveOAuthToken, type Principal } from "./db.js";
 import { config } from "./config.js";
 import { resolveSite, hostFromRequest, type SiteContext } from "./site.js";
 import { pickImageExt, decodeImageData, fetchImageFromUrl, MAX_IMAGE_BYTES } from "./images.js";
-import { baseUrl } from "./oauth.js";
+import { resourceMetadataUrl } from "./oauth.js";
 import { assistantBranch, assistantSlug, sessionIdFor, slugOfSession } from "./assistant.js";
 
 // Auth is via `Authorization: Bearer <token>`: an OAuth access token (ChatGPT /
@@ -38,7 +38,7 @@ async function resolvePrincipal(req: Request): Promise<Principal | null> {
 function unauthorized(req: Request, res: Response): void {
   res.setHeader(
     "WWW-Authenticate",
-    `Bearer resource_metadata="${baseUrl(req)}/.well-known/oauth-protected-resource"`,
+    `Bearer resource_metadata="${resourceMetadataUrl(req)}"`,
   );
   res.status(401).json({
     jsonrpc: "2.0",

@@ -50,6 +50,18 @@ export function baseUrl(req: Request): string {
   return `${proto}://${host}${req.siteBase ?? ""}`;
 }
 
+// Match the external URL even after site middleware has stripped /docs or
+// rewritten a root-level discovery request. Keep the trailing slash for clients
+// that compare the resource identifier to their endpoint byte for byte.
+function docsResource(req: Request): string | undefined {
+  if (req.siteBase !== "/docs") return;
+  return req.originalUrl.split("?")[0].match(/\/docs\/?$/)?.[0];
+}
+
+export function resourceMetadataUrl(req: Request): string {
+  return `${baseUrl(req)}/.well-known/oauth-protected-resource${docsResource(req) ?? ""}`;
+}
+
 function base64url(buf: Buffer): string {
   return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
@@ -151,8 +163,9 @@ export function registerOAuth(app: Express): void {
   };
   const protectedResourceMeta = (req: Request, res: Response) => {
     const b = baseUrl(req);
+    const docs = docsResource(req);
     res.json({
-      resource: `${b}/mcp`,
+      resource: docs ? new URL(docs, b).href : `${b}/mcp`,
       authorization_servers: [b],
       scopes_supported: ["mcp"],
       bearer_methods_supported: ["header"],
@@ -164,6 +177,7 @@ export function registerOAuth(app: Express): void {
   app.get("/.well-known/openid-configuration", authServerMeta);
   app.get("/.well-known/oauth-protected-resource", protectedResourceMeta);
   app.get("/.well-known/oauth-protected-resource/mcp", protectedResourceMeta);
+  app.get("/.well-known/oauth-protected-resource/docs", protectedResourceMeta);
 
   // ---- Dynamic Client Registration (RFC 7591) ----
   app.post("/oauth/register", async (req: Request, res: Response) => {
